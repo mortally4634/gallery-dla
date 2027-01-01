@@ -322,7 +322,6 @@ type fetchError struct {
 
 func (e *fetchError) Error() string { return e.msg }
 
-// get sends a request, retrying temporary failures.
 type logKey struct{}
 
 // withLog makes get report its retries.
@@ -330,8 +329,43 @@ func withLog(ctx context.Context, log func(part, format string, args ...any)) co
 	return context.WithValue(ctx, logKey{}, log)
 }
 
+// retryAfter reads how long a server wants to be left alone.
+func retryAfter(h http.Header) (time.Duration, bool) {
+	s := h.Get("Retry-After")
+	if secs, err := strconv.ParseFloat(s, 64); err == nil && secs >= 0 && secs < 1e9 {
+		return time.Duration(secs * float64(time.Second)), true
+	}
+	if t, err := http.ParseTime(s); err == nil {
+		return max(time.Until(t), 0), true
+	}
+	return 0, false
+}
+
+// get sends a request, retrying temporary failures. Waiting for a server that
+// limits requests does not count as a try.
 func get(ctx context.Context, c *http.Client, addr string, header http.Header, retries int) (*http.Response, error) {
+	lim, _ := ctx.Value(limitKey{}).(*limits)
+	if lim == nil {
+		lim = &limits{}
+	}
+	patience, ok := ctx.Value(patienceKey{}).(time.Duration)
+	if !ok {
+		patience = 2 * time.Minute
+	}
+	log, _ := ctx.Value(logKey{}).(func(string, string, ...any))
+	if log == nil {
+		log = func(string, string, ...any) {}
+	}
+	host := ""
+	if u, err := url.Parse(addr); err == nil {
+		host = u.Host
+	}
+	var waited time.Duration
+	limited := 0
 	for try := 0; ; try++ {
+		if err := lim.wait(ctx, host); err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
 		if err != nil {
 			return nil, err
@@ -350,18 +384,30 @@ func get(ctx context.Context, c *http.Client, addr string, header http.Header, r
 			if code != 429 && code < 500 || isChallenge(resp, body) {
 				return nil, err
 			}
-			if s, e := strconv.Atoi(resp.Header.Get("Retry-After")); e == nil {
-				wait = time.Duration(s) * time.Second
+			asked, told := retryAfter(resp.Header)
+			if code == 429 || told {
+				limited++
+				wait = 5 * time.Second << min(limited-1, 7)
+				if told {
+					wait = max(asked, time.Second<<min(limited-1, 6))
+				}
+				if retries == 0 || waited+wait > patience {
+					return nil, err
+				}
+				waited += wait
+				log("wait", "%s wants a pause of %s", resp.Request.URL.Host, wait.Round(time.Second))
+				lim.block(host, wait)
+				lim.block(resp.Request.URL.Host, wait)
+				try--
+				continue
 			}
 		} else if errors.Is(err, errOnion) || ctx.Err() != nil || permanent(err) {
 			return nil, err
 		}
-		if try >= retries || wait > 2*time.Minute {
+		if try >= retries {
 			return nil, err
 		}
-		if log, ok := ctx.Value(logKey{}).(func(string, string, ...any)); ok {
-			log("retry", "%s in %s, try %d of %d: %s", logURL(addr), wait.Round(100*time.Millisecond), try+1, retries, explain(err))
-		}
+		log("retry", "%s in %s, try %d of %d: %s", logURL(addr), wait.Round(100*time.Millisecond), try+1, retries, explain(err))
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

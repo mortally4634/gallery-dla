@@ -80,23 +80,25 @@ def refuse_direct_dns():
     socket.gethostbyname = socket.gethostbyname_ex = blocked
 
 
-def exit_with_parent():
-    """Stop when gallery-dla is gone, e.g. because its window was closed
-
-    It keeps our stdin open for as long as it runs.
-    """
-    fd = os.dup(0)
+def take_stdin():
+    """Return what gallery-dla sends, and nothing for everyone else"""
+    pipe = os.fdopen(os.dup(0), "rb")
     null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 0)  # helpers like ffmpeg must not wait for input
     os.close(null)
+    return pipe
 
+
+def exit_with_parent(pipe, listen):
+    """Stop when gallery-dla is gone, e.g. because its window was closed
+
+    It keeps our stdin open for as long as it runs, to send new cookies.
+    """
     def wait():
         try:
-            while os.read(fd, 1024):
-                pass
-        except OSError:
-            pass
-        os._exit(1)
+            listen(pipe)
+        finally:
+            os._exit(1)
     threading.Thread(target=wait, daemon=True).start()
 
 
@@ -121,8 +123,9 @@ def to_cookies(items):
     ]
 
 
-def make_job_class(events, job_opts):
+def make_job_class(events, job_opts, guard):
     from concurrent.futures import ThreadPoolExecutor
+    import gdla_guard
     import gdla_sites
     from gallery_dl import \
         job, config, extractor, formatter, exception, util
@@ -492,12 +495,13 @@ def make_job_class(events, job_opts):
 
         gdla_sites.tune(extr, job_opts)
 
+        video = gdla_guard.video_options()
         if js := job_opts.get("js"):
-            runtimes = {"js_runtimes": {
-                name: {"path": path} for name, path in js.items()}}
-            for path in (("extractor", "ytdl"), ("downloader", "ytdl")):
-                if config.get(path, "raw-options") is None:
-                    config.set(path, "raw-options", runtimes)
+            video["js_runtimes"] = {
+                name: {"path": path} for name, path in js.items()}
+        for path in (("extractor", "ytdl"), ("downloader", "ytdl")):
+            if config.get(path, "raw-options") is None:
+                config.set(path, "raw-options", video)
 
         if login := job_opts.get("login"):
             for key in ("username", "password"):
@@ -516,6 +520,8 @@ def make_job_class(events, job_opts):
                 for path in (("extractor",), ("extractor", extr.category)):
                     config.set(path, "cookies", list(spec))
                     config.set(path, "cookies-select", None)
+            else:
+                guard.cookies.disable()
         return ArchiveJob(extr)
 
     return run_job
@@ -549,6 +555,7 @@ def main_media():
     from gallery_dl import option, output, extractor
     import requests.adapters  # noqa: F401
     preload(extractor)
+    import gdla_guard
     import gdla_sites
     gdla_sites.patch()
     for name in gdla_sites.MODULES:
@@ -557,17 +564,19 @@ def main_media():
     from gallery_dl import job  # noqa: F401
     from gallery_dl.downloader import http  # noqa: F401
 
-    # text mode would lock the encoding gallery-dl configures later
-    line = sys.stdin.buffer.readline()
+    pipe = take_stdin()
+    line = pipe.readline()
     if not line.strip():
         return 0
     opts = json.loads(line)
-    exit_with_parent()
+    guard = gdla_guard.Guard(events, opts, to_cookies)
+    gdla_guard.install(guard)
+    exit_with_parent(pipe, guard.cookies.listen)
     widen_pools(int(opts.get("threads") or 4) + 2)
     if opts.get("tor"):
         refuse_direct_dns()
 
-    run_job = make_job_class(events, opts)
+    run_job = make_job_class(events, opts, guard)
     build_parser = option.build_parser
     initialize_logging = output.initialize_logging
 
@@ -597,7 +606,8 @@ def main_media():
     except SystemExit as exc:
         status = exc.code if isinstance(exc.code, int) else 1
     finally:
-        events.emit("done", status=status or 0)
+        status = (status or 0) | guard.finish()
+        events.emit("done", status=status)
     return 0
 
 

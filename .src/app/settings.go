@@ -79,6 +79,7 @@ var settings = []setting{
 	{"Network", "media-threads", "auto", "", regexp.MustCompile(`^(auto|\d+)$`), "media files at the same time, auto suits the site", ""},
 	{"Network", "speed", "", "", reRate, "media speed limit, e.g. 2M", "--limit-rate"},
 	{"Network", "retries", "4", "", reNum, "tries after a failed download", "--retries"},
+	{"Network", "patience", "60", "", reNum, "minutes to wait for a site that limits requests or is out of reach, 0 for not at all", ""},
 	{"Network", "timeout", "30", "", reNum, "seconds to wait for an answer", "--http-timeout"},
 	{"Network", "wait", "", "", reSecs, "seconds between media files, e.g. 1 or 2-5", "--sleep"},
 	{"Network", "wait-requests", "", "", reSecs, "seconds between gallery requests, 1.5 on X unless set", "--sleep-request"},

@@ -144,6 +144,19 @@ type mediaJob struct {
 	Names string `json:"names"`
 	// get all frames of animations, for joining them afterwards
 	Animations bool `json:"animations"`
+	// seconds to wait for a site that limits requests or is out of reach
+	Patience int `json:"patience"`
+	// the site, its login cookie, and if newer cookies can be asked for
+	Site        string `json:"site"`
+	LoginCookie string `json:"login_cookie"`
+	CanRenew    bool   `json:"can_renew"`
+}
+
+// newCookies is sent to the engine while it runs, with the number of its
+// question if it has asked.
+type newCookies struct {
+	ID      int      `json:"id,omitempty"`
+	Cookies []cookie `json:"cookies"`
 }
 
 type event struct {
@@ -166,6 +179,8 @@ type event struct {
 	Animation *animation `json:"animation"`
 	// of a converted file
 	Ext string `json:"ext"`
+	// that the site has replaced
+	Cookies []cookie `json:"cookies"`
 }
 
 type animation struct {
@@ -175,10 +190,11 @@ type animation struct {
 
 // standby is an engine process that has loaded everything and waits for work.
 type standby struct {
-	cmd    *exec.Cmd
-	in     io.WriteCloser
-	out    io.Reader
-	stderr *tail
+	cmd     *exec.Cmd
+	sending sync.Mutex
+	in      io.WriteCloser
+	out     io.Reader
+	stderr  *tail
 }
 
 func (e *engine) standby() (*standby, error) {
@@ -198,15 +214,23 @@ func (e *engine) standby() (*standby, error) {
 	return s, cmd.Start()
 }
 
+// send writes one line of JSON to the engine.
+func (s *standby) send(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	_, err = s.in.Write(append(b, '\n'))
+	return err
+}
+
 // run hands over a job and reports events until the engine is done.
 func (s *standby) run(ctx context.Context, job *mediaJob, report func(*event)) error {
 	stop := context.AfterFunc(ctx, func() { s.cmd.Process.Kill() })
 	defer stop()
-	b, err := json.Marshal(job)
-	if err != nil {
-		return err
-	}
-	_, err = s.in.Write(append(b, '\n'))
+	err := s.send(job)
 	// from here on the engine stops when its input closes, however that happens
 	finished := false
 	if err == nil {

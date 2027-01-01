@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.6.0"
+const version = "1.7.0"
 
 type app struct {
 	home  string
@@ -318,7 +318,7 @@ func loginHint(host string, own []cookie, from cookieSource, account bool) strin
 
 // What sites and gallery-dl say when a login is missing or has expired.
 var reNeedsLogin = regexp.MustCompile(`(?i)AuthRequired|AuthenticationError|AuthorizationError|401 Unauthorized|could not authenticate|` +
-	`redirect to login|log.?in required|login_required|cookies? (?:required|needed|set\b|tokens expired)|'login' page|login session|sign in to|use --cookies`)
+	`redirect to login|log.?in required|login_required|cookies? (?:required|needed|set\b|tokens expired)|'login' page|login session|no longer valid|sign in to|use --cookies`)
 
 var reScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 
@@ -506,6 +506,8 @@ type media struct {
 	login     bool  // the site asked for a login
 	denied    bool  // the site answered 403, which can have other reasons
 	stopped   int64 // posts already saved before, if that ended the job
+	pause     pause
+	gaveUp    []string // sites that made us wait for too long
 	status    int
 	err       error
 }
@@ -518,6 +520,12 @@ func (m *media) progress() (files int, bytes int64) {
 		bytes += n
 	}
 	return len(m.files), bytes
+}
+
+// pause is the time until which a site does not want requests.
+type pause struct {
+	site  string
+	until time.Time
 }
 
 // save archives one link and returns an exit code.
@@ -558,7 +566,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	}
 
 	parent := ctx
-	ctx, cancel := context.WithCancel(withLog(ctx, log))
+	ctx, cancel := context.WithCancel(context.WithValue(withLog(ctx, log), limitKey{}, &limits{}))
 	defer cancel()
 
 	var activity atomic.Value
@@ -581,6 +589,12 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 		if files, bytes := m.progress(); files > 0 || bytes > 0 {
 			parts = append(parts, fmt.Sprintf("media %d files", files))
 			n += bytes
+		}
+		m.mu.Lock()
+		p := m.pause
+		m.mu.Unlock()
+		if time.Now().Before(p.until) {
+			parts = append(parts, fmt.Sprintf("waiting for %s until %s", p.site, p.until.Format("15:04:05")))
 		}
 		secs := time.Since(start).Seconds()
 		parts = append(parts, formatBytes(n), formatBytes(int64(float64(n)/secs))+"/s")
@@ -613,12 +627,14 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	}
 
 	// cookies and logins
-	all, from, err := a.loadCookies(v, host, renewed)
+	sess, err := a.openSession(v, host, renewed)
 	if err != nil {
 		a.ui.fail("%v", err)
 		return exitFailed
 	}
-	own := siteCookies(all, host)
+	sess.tor = useTor
+	all := sess.all
+	own, from := sess.current()
 	log("login", "%s", from.describe(all, own, host))
 	account := a.vault.login(host)
 	if name := v["username"]; name != "" {
@@ -669,13 +685,28 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	if agent == "" || agent == "auto" {
 		agent = defaultUA
 	}
+	patience := time.Duration(v.num("patience")) * time.Minute
 	newSaver := func() *pageSaver {
+		own, _ := sess.current()
+		jar := newJar(own)
+		seen := 0
+		renew := func() bool {
+			var news []cookie
+			news, seen = sess.renew(seen)
+			news = siteCookies(news, host)
+			fillJar(jar, news)
+			return len(news) > 0
+		}
+		transport := cookieTransport{RoundTripper: transport, jar: jar}
+		if mode == "page" { // otherwise the engine knows better
+			transport.set = sess.watchPage
+		}
 		return &pageSaver{
-			ctx: ctx, client: &http.Client{Transport: cookieTransport{transport, newJar(own)}}, store: st, dir: dir,
+			ctx: ctx, client: &http.Client{Transport: transport}, store: st, dir: dir,
 			opts: pageOptions{
 				htmlOptions: htmlOptions{scripts: v.on("scripts"), linked: v.on("linked")},
 				retries:     v.num("retries"), maxFile: parseSize(v.get("page-max")),
-				refetch: v.on("refetch"), agent: agent, onion: onion, log: log,
+				refetch: v.on("refetch"), agent: agent, onion: onion, log: log, renew: renew,
 			},
 			known: map[string]*resource{}, slots: make(chan struct{}, v.num("threads")),
 		}
@@ -686,6 +717,9 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	var pageErr error
 	if mode != "media" {
 		ps = newSaver()
+		if !rule.shell { // there the page is worth less than the posts
+			ps.opts.patience = patience
+		}
 		log("page", "requesting the page, %d files at a time", v.num("threads"))
 		wg.Add(1)
 		go func() {
@@ -717,7 +751,8 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 			URL: u.String(), Dir: filepath.Join(dir, mediaDir), Args: append(append([]string{}, v.engineArgs()...), extra...),
 			Threads: threads, Replies: v.on("replies"), JS: jsRuntime(), Store: st.dir, Refetch: v.on("refetch"),
 			Tor: useTor, Login: account, Cache: filepath.Join(a.vault.dir, "cache.sqlite3"),
-			Feed: map[string]string{}, StopAfter: v.num("stop-after"),
+			Feed: map[string]string{}, StopAfter: v.num("stop-after"), Patience: int(patience.Seconds()),
+			Site: site(host), LoginCookie: rule.login, CanRenew: account == nil && (from.browser != "" || from.file != ""),
 		}
 		if v.get("names") == "original" {
 			job.Names = "original"
@@ -764,7 +799,32 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 				return
 			}
 			log("media", "gallery-dl is running")
-			m.err = s.run(ctx, job, func(ev *event) { a.mediaEvent(m, ev, v) })
+			var mu sync.Mutex
+			seen := 0
+			update := func(id int) {
+				mu.Lock()
+				defer mu.Unlock()
+				var news []cookie
+				if news, seen = sess.renew(seen); id != 0 || len(news) > 0 {
+					s.send(newCookies{id, news}) // fails if the engine is done
+				}
+			}
+			watching, done := context.WithCancel(ctx)
+			defer done()
+			if job.CanRenew {
+				go sess.watch(watching, func() { update(0) })
+			}
+			m.err = s.run(ctx, job, func(ev *event) {
+				switch ev.Type {
+				case "refused":
+					log("login", "%s was refused, looking for newer cookies", logURL(ev.URL))
+					go update(ev.ID)
+				case "rotated":
+					sess.rotate(ev.Cookies)
+				default:
+					a.mediaEvent(m, ev, v)
+				}
+			})
 		}()
 	}
 	psReady.Store(true)
@@ -794,9 +854,13 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 		d.Content = contentOptions(v, extra)
 	}
 	code := a.finish(ctx, d, v.get("lossless"), root, dir, st, ps, av, page, pageErr, m, interrupted, rule.shell, v.view())
+	own, from = sess.current()
 	wantsLogin := !interrupted && (m.login || m.status&16 != 0 || m.denied && rule.login != "" || errors.Is(pageErr, errLogin))
 	if code == exitOK && loginOf(own, host) != "" {
 		wantsLogin = false // it only mentioned cookies
+	}
+	if wantsLogin {
+		a.vault.dropRotated(host) // did not work
 	}
 	if wantsLogin && !renewed && account == nil && a.newerCookies(v, host, own, from, code == exitFailed) {
 		halt()
@@ -831,6 +895,10 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell && !wantsLogin, time.Since(start), v)
 	if wantsLogin && code != exitOK {
 		a.ui.warn("%s", loginHint(host, own, from, account != nil))
+	}
+	if len(m.gaveUp) > 0 && code != exitOK && !interrupted {
+		a.ui.warn("%s did not take more requests for now. Save the link again later to get the rest. "+
+			"Files you already have are not downloaded again.", strings.Join(m.gaveUp, ", "))
 	}
 	return code
 }
@@ -894,6 +962,22 @@ func (a *app) mediaEvent(m *media, ev *event, v values) {
 		if p := m.posts[ev.PostID]; p != nil {
 			p.failed = true
 		}
+	case "wait":
+		until := time.Now().Add(time.Duration(ev.N) * time.Second)
+		if until.After(m.pause.until) {
+			m.pause = pause{ev.URL, until}
+		}
+		line := fmt.Sprintf("%s: %s, waiting %d seconds until %s", ev.URL, ev.Msg, ev.N, until.Format("15:04:05"))
+		if ev.N >= 30 && !a.ui.verbose {
+			a.ui.info("  %s", line)
+		} else {
+			a.ui.log("wait", "%s", line)
+		}
+	case "gaveup":
+		if !contains(m.gaveUp, ev.URL) {
+			m.gaveUp = append(m.gaveUp, ev.URL)
+		}
+		a.ui.log("wait", "%s wants %d more seconds, which is longer than --patience allows", ev.URL, ev.N)
 	case "stopped":
 		m.stopped = ev.N
 		a.ui.log("media", "stopping, the last %s were saved before", plural(int(ev.N), "post"))

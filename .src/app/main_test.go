@@ -1362,7 +1362,7 @@ func TestCookieTransport(t *testing.T) {
 	defer srv.Close()
 	jar := newJar([]cookie{{Name: "g_state", Value: `{"i_l":0,"x":"y"}`, Domain: "127.0.0.1", Path: "/"},
 		{Name: "bad", Value: "a\r\nX-Evil: 1", Domain: "127.0.0.1", Path: "/"}})
-	resp, err := (&http.Client{Transport: cookieTransport{http.DefaultTransport, jar}}).Get(srv.URL + "/a")
+	resp, err := (&http.Client{Transport: cookieTransport{RoundTripper: http.DefaultTransport, jar: jar}}).Get(srv.URL + "/a")
 	if err != nil {
 		t.Fatal(err)
 	}

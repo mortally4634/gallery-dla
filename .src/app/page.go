@@ -49,6 +49,10 @@ type pageOptions struct {
 	refetch bool
 	agent   string
 	onion   bool
+	// how long to wait for the page itself if the site limits requests
+	patience time.Duration
+	// renew gets newer cookies, if there are any. It may be nil.
+	renew func() bool
 }
 
 // pageSaver downloads one page and everything it displays.
@@ -95,9 +99,15 @@ func (p *pageSaver) headers(accept string) http.Header {
 // save fetches addr. A page is stored with everything it shows, any other
 // kind of file as it is.
 func (p *pageSaver) save(addr string) (*pageResult, error) {
+	renewed := 0
 	for try := 0; ; try++ {
 		res, err := p.saveOnce(addr)
-		if !isCutShort(err) || try >= min(p.opts.retries, 2) || p.ctx.Err() != nil {
+		if p.ctx.Err() != nil {
+			return res, err
+		}
+		if refusedLogin(err) && renewed < 2 && p.opts.renew != nil && p.opts.renew() {
+			renewed++
+		} else if !isCutShort(err) || try >= min(p.opts.retries, 2) {
 			return res, err
 		}
 		p.order = nil
@@ -106,17 +116,28 @@ func (p *pageSaver) save(addr string) (*pageResult, error) {
 	}
 }
 
+// refusedLogin tells if newer cookies could help.
+func refusedLogin(err error) bool {
+	var refused *fetchError
+	return errors.Is(err, errLogin) ||
+		errors.As(err, &refused) && (refused.status == 401 || refused.status == 403)
+}
+
 func (p *pageSaver) saveOnce(addr string) (*pageResult, error) {
+	ctx := p.ctx
+	if p.opts.patience > 0 {
+		ctx = patient(ctx, p.opts.patience)
+	}
 	h := p.headers("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	h.Set("Upgrade-Insecure-Requests", "1")
-	resp, err := get(p.ctx, p.client, addr, h, p.opts.retries)
+	resp, err := get(ctx, p.client, addr, h, p.opts.retries)
 	var refused *fetchError
 	if errors.As(err, &refused) && p.opts.agent == defaultUA &&
 		(refused.status == 403 || refused.status == 406 || refused.status == 419) {
 		// some sites refuse a browser name that does not match the connection
 		p.opts.agent = honestUA
 		h.Set("User-Agent", honestUA)
-		resp, err = get(p.ctx, p.client, addr, h, p.opts.retries)
+		resp, err = get(ctx, p.client, addr, h, p.opts.retries)
 	}
 	if err != nil {
 		return nil, err

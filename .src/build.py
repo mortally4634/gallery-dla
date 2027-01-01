@@ -166,6 +166,7 @@ def bundle_engine():
     """Pack gallery-dl and its adapter, byte-identical for equal sources"""
     files = {"gdla_engine.py": os.path.join(SRC, "engine", "gdla_engine.py"),
              "gdla_convert.py": os.path.join(SRC, "engine", "gdla_convert.py"),
+             "gdla_guard.py": os.path.join(SRC, "engine", "gdla_guard.py"),
              "LICENSE": os.path.join(SRC, "gallery-dl", "LICENSE")}
     for package in (os.path.join(SRC, "gallery-dl", "gallery_dl"),
                     os.path.join(SRC, "engine", "gdla_sites")):

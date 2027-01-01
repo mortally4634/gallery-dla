@@ -153,6 +153,24 @@ A link to a single post always saves that post and what it quotes. With
 `--stop-after`, a save holds only the new posts and the last few known ones, so
 use it once you have a full save. Posts without media do not count towards N.
 
+## When a site gets in the way
+
+| What happens | What is done |
+| --- | --- |
+| The site limits requests | All downloads from it wait as long as it asks for, or longer each time if it does not say, and go on more slowly |
+| The connection is lost | Waits until it is back |
+| The site's server has errors | Tries again for up to 10 minutes in all |
+| YouTube limits the session | Waits and asks for the same video again, instead of skipping the rest |
+
+`--patience MINUTES` sets how long to wait without getting anywhere, normally 60.
+After that, what there is gets saved. Save the link again later to get the rest:
+files you already have are not downloaded again.
+
+Limits are waited out, not avoided. Where a site asks for proof that you are not
+a robot, or locks your account, only you can help, in your browser. Saving a lot
+while logged in can get an account limited. `--wait-requests` and `--wait` make it
+slower from the start.
+
 ## Options
 
 Type `options` at the prompt to see and change all of them. They are
@@ -186,9 +204,15 @@ well, and `./gallery-dla gallery-dl ...` runs plain gallery-dl.
 Cookies come from your default browser, which is detected by itself. Choose
 another one with `--browser firefox`, or turn this off with `--browser none`.
 
-If a site wants a login or refuses the cookies, the browser is checked for newer
-ones, `.credentials` is updated, and the link is tried once more. If there are
-none, you are told where to log in. The browser can stay open. Should it forget
+Cookies are kept current while a save runs. The browser is checked for newer
+ones every 3 minutes, and at once when a site refuses a request. The save then
+goes on where it was. If that is not possible, the link is tried once more from
+the start. If the browser has nothing newer, you are told where to log in. The
+browser can stay open.
+
+Some sites replace cookies during a save without the browser knowing. Those are
+kept in `.credentials` and used next time, until the browser has newer ones. If a
+site logs you out without saying so, the save is marked as partly saved. Should it forget
 your login, for example because it clears cookies when it closes, the login kept
 in `.credentials` is used until it expires.
 
@@ -206,6 +230,7 @@ python3 .src/build.py          # all systems, into releases/VERSION
 python3 .src/build.py local    # this system
 cd .src/app && go test ./...
 python3 .src/engine/test_engine.py
+python3 .src/engine/test_guard.py
 python3 .src/engine/test_convert.py   # needs Pillow and ffmpeg
 ```
 

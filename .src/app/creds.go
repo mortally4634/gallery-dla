@@ -171,6 +171,11 @@ func (v vault) saveLogin(host string, l login) error {
 // get none.
 func newJar(cookies []cookie) http.CookieJar {
 	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
+	fillJar(jar, cookies)
+	return jar
+}
+
+func fillJar(jar http.CookieJar, cookies []cookie) {
 	for _, c := range cookies {
 		host := strings.TrimPrefix(c.Domain, ".")
 		hc := &http.Cookie{Name: c.Name, Value: c.Value, Path: c.Path, Secure: c.Secure}
@@ -179,7 +184,6 @@ func newJar(cookies []cookie) http.CookieJar {
 		}
 		jar.SetCookies(&url.URL{Scheme: "https", Host: host, Path: "/"}, []*http.Cookie{hc})
 	}
-	return jar
 }
 
 // cookieTransport sends cookies the way browsers do. Go's own client removes
@@ -187,6 +191,7 @@ func newJar(cookies []cookie) http.CookieJar {
 type cookieTransport struct {
 	http.RoundTripper
 	jar http.CookieJar
+	set func(*url.URL, []*http.Cookie) // told about new cookies, may be nil
 }
 
 func (t cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -208,6 +213,9 @@ func (t cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err == nil {
 		if set := resp.Cookies(); len(set) > 0 {
 			t.jar.SetCookies(req.URL, set)
+			if t.set != nil {
+				t.set(req.URL, set)
+			}
 		}
 	}
 	return resp, err
