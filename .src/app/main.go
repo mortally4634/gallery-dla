@@ -112,7 +112,7 @@ func notifyInterrupt() (context.Context, context.CancelFunc) {
 }
 
 func (a *app) saveAll(inv *invocation) int {
-	a.ui.quiet = inv.vals.get("output") == "quiet"
+	a.ui.level(inv.vals.get("output"))
 	code := exitOK
 	for i, link := range inv.links {
 		if inv.vals.get("mode") != "page" {
@@ -242,6 +242,9 @@ func parseArgs(args []string) (*invocation, error) {
 			continue
 		case "-v", "--verbose":
 			set("output", "verbose")
+			continue
+		case "--debug":
+			set("output", "debug")
 			continue
 		case "--no-check-certificate":
 			set("check-cert", "off")

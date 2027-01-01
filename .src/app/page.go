@@ -41,6 +41,7 @@ type resource struct {
 }
 
 type pageOptions struct {
+	log func(part, format string, args ...any) // may be nil
 	htmlOptions
 	threads int
 	retries int
@@ -122,6 +123,7 @@ func (p *pageSaver) saveOnce(addr string) (*pageResult, error) {
 	}
 	defer resp.Body.Close()
 	p.final = resp.Request.URL
+	p.log("page", "%s answered %s", logURL(p.final.String()), resp.Status)
 	ctype, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	res := &pageResult{status: resp.StatusCode, ctype: ctype, final: cleanURL(p.final.String())}
 
@@ -167,6 +169,7 @@ func (p *pageSaver) saveOnce(addr string) (*pageResult, error) {
 	p.known, p.order = map[string]*resource{}, nil
 	p.done.Store(0)
 	p.total.Store(0)
+	p.log("page", "read %s of HTML, looking for the files it needs", formatBytes(int64(len(body))))
 	w := rewriteHTML(strings.TrimPrefix(string(text), "\ufeff"), p.final, p.opts.htmlOptions, p.refs, p.fetch)
 	p.wg.Wait()
 	if err := p.ctx.Err(); err != nil {
@@ -192,6 +195,12 @@ func (p *pageSaver) saveOnce(addr string) (*pageResult, error) {
 
 var loginPath = regexp.MustCompile(`(?i)(^|/)(log-?in|sign-?in|checkpoint)(/|\.|$)`)
 
+func (p *pageSaver) log(part, format string, args ...any) {
+	if p.opts.log != nil {
+		p.opts.log(part, format, args...)
+	}
+}
+
 // fetch starts the download of a file, once per address.
 func (p *pageSaver) fetch(addr string, stylesheet bool) *resource {
 	p.mu.Lock()
@@ -211,6 +220,16 @@ func (p *pageSaver) fetch(addr string, stylesheet bool) *resource {
 		case p.slots <- struct{}{}:
 			defer func() { <-p.slots }()
 			p.download(r)
+			switch {
+			case r.err != nil:
+				p.log("page", "failed: %s: %s", logURL(r.url), explain(r.err))
+			case r.reused:
+				p.log("page", "in the store already: %s, %s", r.name, formatBytes(r.size))
+			case r.stylesheet:
+				p.log("page", "got the style sheet %s", r.name)
+			default:
+				p.log("page", "saved %s, %s", r.name, formatBytes(r.size))
+			}
 		case <-p.ctx.Done():
 			r.err = p.ctx.Err()
 		}
@@ -387,6 +406,7 @@ func (p *pageSaver) writeCSS(r *resource) error {
 // avatars downloads the pictures of the posts' authors. Missing ones do not
 // matter.
 func (p *pageSaver) avatars(posts map[int]*post) {
+	p.log("page", "getting profile pictures")
 	p.refs = newRefs() // refuses web pages sent instead of a picture
 	got := map[string]*resource{}
 	for _, o := range posts {

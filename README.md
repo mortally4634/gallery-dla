@@ -164,6 +164,12 @@ To run this again without setup, run:
   ./gallery-dla --mode page --threads 32 https://example.com/
 ```
 
+Every step is logged while it happens: requests, posts, downloads, conversions.
+Cookies, passwords and the keys in addresses are left out. `--output normal`
+only shows problems and the result, `quiet` only errors, and `--debug` adds what
+gallery-dl does inside. Its lines are shown as they are, so read them before you
+share them.
+
 `./gallery-dla --help` lists everything. gallery-dl's own options work as
 well, and `./gallery-dla gallery-dl ...` runs plain gallery-dl.
 

@@ -147,20 +147,21 @@ type mediaJob struct {
 }
 
 type event struct {
-	Type     string          `json:"t"`
-	ID       int             `json:"id"`
-	N        int64           `json:"n"`
-	Path     string          `json:"path"`
-	URL      string          `json:"url"`
-	Key      string          `json:"key"`
-	Size     int64           `json:"size"`
-	Linked   bool            `json:"linked"`
-	Msg      string          `json:"msg"`
-	Status   int             `json:"status"`
-	Category string          `json:"category"`
-	PostID   int             `json:"post_id"`
-	Post     *post           `json:"post"`
-	Data     json.RawMessage `json:"data"`
+	Type        string          `json:"t"`
+	ID          int             `json:"id"`
+	N           int64           `json:"n"`
+	Path        string          `json:"path"`
+	URL         string          `json:"url"`
+	Key         string          `json:"key"`
+	Size        int64           `json:"size"`
+	Linked      bool            `json:"linked"`
+	Msg         string          `json:"msg"`
+	Status      int             `json:"status"`
+	Category    string          `json:"category"`
+	Subcategory string          `json:"subcategory"`
+	PostID      int             `json:"post_id"`
+	Post        *post           `json:"post"`
+	Data        json.RawMessage `json:"data"`
 	// part of a Pixiv animation, which has a file per frame
 	Animation *animation `json:"animation"`
 	// of a converted file

@@ -157,7 +157,7 @@ def make_job_class(events, job_opts):
             self.pathfmt = pathfmt
 
         def start(self, path):
-            pass
+            events.emit("start", id=self.id, path=path, url=self.url)
 
         def progress(self, total, done, rate):
             events.emit("progress", id=self.id, n=done)

@@ -206,7 +206,8 @@ class TestConvert(unittest.TestCase):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         process.stdin.write(json.dumps(job).encode() + b"\n")
         process.stdin.flush()
-        events = {e["id"]: e for e in map(json.loads, process.stdout)}
+        events = {e["id"]: e for e in map(json.loads, process.stdout)
+                  if e["t"] != "start"}
         process.stdin.close()
         process.stdout.close()
         process.wait()

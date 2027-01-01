@@ -166,6 +166,7 @@ func (a *app) lossless(ctx context.Context, dir, mode string, st *store, m *medi
 			}
 		}
 		c.now += size
+		a.ui.log("convert", "%s is now %s, %s", info.Originals[0].Name, filepath.Base(dest), formatBytes(size))
 		if ev != nil {
 			ev.Path = dest
 			m.files[dest] = ev
@@ -207,12 +208,18 @@ func (a *app) lossless(ctx context.Context, dir, mode string, st *store, m *medi
 		var err error
 		if ctx.Err() == nil {
 			err = a.eng.convert(ctx, mode, todo, func(ev *event) {
-				done.Add(1)
 				t := byID[ev.ID]
 				if t == nil {
 					return
 				}
+				name := filepath.Base(t.Srcs[0])
+				if ev.Type == "start" {
+					a.ui.log("convert", "converting %s, %s", name, formatBytes(fileSize(t.Srcs[0])))
+					return
+				}
+				done.Add(1)
 				if ev.Type == "kept" {
+					a.ui.log("convert", "keeping %s as it is: %s", name, firstSet(ev.Msg, "nothing to gain"))
 					if ev.Msg != "" {
 						c.kept[ev.Msg] += len(t.files)
 					}
@@ -321,8 +328,14 @@ func (e *engine) convert(ctx context.Context, mode string, list []*toConvert, ea
 	lines.Buffer(nil, 1<<20)
 	for lines.Scan() {
 		ev := &event{}
-		if json.Unmarshal(lines.Bytes(), ev) == nil && (ev.Type == "converted" || ev.Type == "kept") {
+		if json.Unmarshal(lines.Bytes(), ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "converted", "kept":
 			n++
+			each(ev)
+		case "start":
 			each(ev)
 		}
 	}

@@ -13,12 +13,14 @@ import (
 
 // ui prints results to stdout and a live status line to stderr.
 type ui struct {
-	mu     sync.Mutex
-	color  bool
-	live   bool // stderr is a terminal
-	quiet  bool
-	status string
-	shown  bool
+	mu    sync.Mutex
+	color bool
+	live  bool // stderr is a terminal
+	quiet bool
+	// verbose prints a line for every step
+	verbose bool
+	status  string
+	shown   bool
 }
 
 func newUI() *ui {
@@ -61,6 +63,34 @@ func (u *ui) info(format string, args ...any) {
 	if !u.quiet {
 		u.print(fmt.Sprintf(format, args...))
 	}
+}
+
+// level applies the output option.
+func (u *ui) level(output string) {
+	u.quiet = output == "quiet"
+	u.verbose = output == "verbose" || output == "debug"
+}
+
+// log tells what is being done, in verbose mode. Never pass it a cookie, a
+// password or the query of an address.
+func (u *ui) log(part, format string, args ...any) {
+	if !u.verbose {
+		return
+	}
+	msg := strings.ReplaceAll(printable(fmt.Sprintf(format, args...)), "\n", " ")
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.clear()
+	fmt.Fprintln(os.Stderr, u.dim(fmt.Sprintf("  %s %-8s ", time.Now().Format("15:04:05"), part))+msg)
+}
+
+// logURL shortens an address and leaves out its query, which can hold keys.
+func logURL(s string) string {
+	s = strings.TrimPrefix(cleanURL(s), "ytdl:")
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i] + "?…"
+	}
+	return shorten(s, 160)
 }
 
 func (u *ui) warn(format string, args ...any) { u.complain(u.yellow("! "), format, args) }

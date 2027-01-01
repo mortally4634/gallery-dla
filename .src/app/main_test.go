@@ -1735,3 +1735,53 @@ func TestHalfVideo(t *testing.T) {
 		t.Error("wrong files removed")
 	}
 }
+
+// The log names every step, but no cookie, password or key in an address.
+func TestLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, `<title>T</title><img src="/a.png?key=s3cret-key"><img src="/gone.png">`)
+		case "/a.png":
+			w.Header().Set("Content-Type", "image/png")
+			io.WriteString(w, "png")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	a := testApp(t)
+	jar := filepath.Join(a.home, "cookies.txt")
+	os.WriteFile(jar, []byte("# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tsession\ts3cret-cookie\n"), 0o600)
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+	run := func(output string) string {
+		f, err := os.Create(filepath.Join(a.home, "stderr"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = f
+		a.ui = &ui{}
+		a.ui.level(output)
+		a.save(context.Background(), srv.URL+"/?token=s3cret-token", values{"mode": "page", "cookies": jar, "username": "me", "password": "s3cret-password", "output": output}, nil)
+		os.Stderr = stderr
+		f.Close()
+		b, _ := os.ReadFile(f.Name())
+		return string(b)
+	}
+	log := run("verbose")
+	for _, want := range []string{"page mode", "1 cookie from", "saving to", "200 OK", "saved a", "failed: " + srv.URL + "/gone.png", "details.json"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("no %q in the log:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "s3cret") {
+		t.Errorf("the log gives away a secret:\n%s", log)
+	}
+	for _, output := range []string{"normal", "quiet"} {
+		if log := run(output); log != "" {
+			t.Errorf("%s: %s", output, log)
+		}
+	}
+}

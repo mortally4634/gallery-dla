@@ -88,7 +88,7 @@ var settings = []setting{
 
 	{"Other", "config", "on", "on off", nil, "use your gallery-dl config file, if any", ""},
 	{"Other", "ask", "on", "on off", nil, "ask what to keep when an X or Bluesky feed is entered", ""},
-	{"Other", "output", "normal", "quiet normal verbose", nil, "how much to print", ""},
+	{"Other", "output", "verbose", "quiet normal verbose debug", nil, "how much to print, verbose: every step, debug: also what gallery-dl does inside", ""},
 	{"Other", "extra", "", "", nil, "more gallery-dl options, as typed on its command line", ""},
 }
 
@@ -122,6 +122,20 @@ func (v values) get(key string) string {
 		return s
 	}
 	return findSetting(key).def
+}
+
+// changed lists the options that are not at their default, for the log.
+func (v values) changed() string {
+	var out []string
+	for _, s := range settings {
+		if val, ok := v[s.key]; ok && val != s.def && val != "" {
+			if s.key == "password" || s.key == "username" || s.key == "proxy" || s.key == "extra" {
+				val = "(set)" // can hold logins
+			}
+			out = append(out, s.key+"="+val)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 func (v values) on(key string) bool { return v.get(key) == "on" }
@@ -256,7 +270,7 @@ func (v values) engineArgs() []string {
 	if v.get("config") == "off" {
 		args = append(args, "--config-ignore")
 	}
-	if v.get("output") == "verbose" {
+	if v.get("output") == "debug" {
 		args = append(args, "--verbose")
 	}
 	return append(args, splitArgs(v["extra"])...)

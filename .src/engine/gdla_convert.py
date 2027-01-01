@@ -306,6 +306,7 @@ def main(events):
     threading.Thread(target=stop_with_parent, daemon=True).start()
 
     def work(item):
+        events.emit("start", id=item["id"])
         try:
             ext = convert(item, full)
             events.emit("converted", id=item["id"], ext=ext)

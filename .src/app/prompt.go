@@ -251,6 +251,7 @@ func (a *app) prompt() int {
 		u.print(u.dim("To run this again without setup, run:"))
 		u.print("  " + printable(commandLine(selfCommand(), runtime.GOOS, inv)))
 		code = a.saveAll(inv)
+		u.level(v.get("output"))
 		u.quiet = false
 		last = ""
 		a.prepare()

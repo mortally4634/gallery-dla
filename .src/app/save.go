@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.5.0"
+const version = "1.6.0"
 
 type app struct {
 	home  string
@@ -276,6 +276,28 @@ func (a *app) newerCookies(v values, host string, own []cookie, from cookieSourc
 	return login != loginOf(own, host)
 }
 
+// describe says where cookies come from, without showing any.
+func (from cookieSource) describe(all, own []cookie, host string) string {
+	name := site(host)
+	where := from.browser
+	switch {
+	case from.file != "":
+		where = from.file
+	case from.stored:
+		where = ".credentials"
+	case where == "":
+		return "not using any cookies"
+	}
+	s := fmt.Sprintf("%s from %s, %d of them for %s", plural(len(all), "cookie"), where, len(own), name)
+	if findRule(host).login != "" {
+		if loginOf(own, host) != "" {
+			return s + ", with a login"
+		}
+		return s + ", without a login"
+	}
+	return s
+}
+
 // loginHint tells what to do about a site that wants a login.
 func loginHint(host string, own []cookie, from cookieSource, account bool) string {
 	name := site(host)
@@ -519,6 +541,11 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	}
 	host := u.Hostname()
 	onion := isOnion(host)
+	log := a.ui.log
+	log("start", "gallery-dla %s, %s mode, %s", version, mode, logURL(u.String()))
+	if set := v.changed(); set != "" {
+		log("start", "options: %s", set)
+	}
 	rule := findRule(host)
 	if mode != "page" {
 		if err := a.eng.find(); err != nil {
@@ -531,7 +558,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	}
 
 	parent := ctx
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(withLog(ctx, log))
 	defer cancel()
 
 	var activity atomic.Value
@@ -576,11 +603,12 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 		return exitFailed
 	}
 	if useTor {
-		torAddr, err = a.tor.ensure(ctx, v.num("tor-port"), func(s string) { activity.Store(s) })
+		torAddr, err = a.tor.ensure(ctx, v.num("tor-port"), func(s string) { activity.Store(s); log("tor", "%s", s) })
 		if err != nil {
 			a.ui.fail("%s", explain(err))
 			return exitFailed
 		}
+		log("tor", "using Tor at %s, direct connections are blocked", torAddr)
 		activity.Store("connecting through Tor")
 	}
 
@@ -591,12 +619,16 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 		return exitFailed
 	}
 	own := siteCookies(all, host)
+	log("login", "%s", from.describe(all, own, host))
 	account := a.vault.login(host)
 	if name := v["username"]; name != "" {
 		account = &login{name, v["password"]}
 		if err := a.vault.saveLogin(host, *account); err != nil {
 			a.ui.warn("could not remember the login: %v", err)
 		}
+	}
+	if account != nil {
+		log("login", "using the user name and password for %s", site(host))
 	}
 	if useTor {
 		all = own // nothing that could tie other accounts to this visit
@@ -610,6 +642,8 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 		return exitFailed
 	}
 	st := a.store(root)
+	log("folder", "saving to %s", dir)
+	log("folder", "files you already have come from %s", st.dir)
 	d := &details{
 		URL: cleanURL(u.String()), SavedAt: now.Format(time.RFC3339), Mode: mode,
 		Tor: useTor, Cookies: len(own) > 0, Program: "gallery-dla " + version,
@@ -641,7 +675,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 			opts: pageOptions{
 				htmlOptions: htmlOptions{scripts: v.on("scripts"), linked: v.on("linked")},
 				retries:     v.num("retries"), maxFile: parseSize(v.get("page-max")),
-				refetch: v.on("refetch"), agent: agent, onion: onion,
+				refetch: v.on("refetch"), agent: agent, onion: onion, log: log,
 			},
 			known: map[string]*resource{}, slots: make(chan struct{}, v.num("threads")),
 		}
@@ -652,6 +686,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	var pageErr error
 	if mode != "media" {
 		ps = newSaver()
+		log("page", "requesting the page, %d files at a time", v.num("threads"))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -719,6 +754,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 			}
 		}
 		a.vault.init()
+		log("media", "asking gallery-dl, %d downloads at a time", threads)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -727,6 +763,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 				m.err = err
 				return
 			}
+			log("media", "gallery-dl is running")
 			m.err = s.run(ctx, job, func(ev *event) { a.mediaEvent(m, ev, v) })
 		}()
 	}
@@ -823,12 +860,21 @@ func (a *app) mediaEvent(m *media, ev *event, v values) {
 	switch ev.Type {
 	case "extractor":
 		m.category = ev.Category
+		a.ui.log("media", "gallery-dl knows this as %s %s", ev.Category, ev.Subcategory)
 	case "none":
 		m.none = true
+		a.ui.log("media", "gallery-dl has nothing for this link")
+	case "start":
+		a.ui.log("media", "downloading %s from %s", filepath.Base(ev.Path), logURL(ev.URL))
+	case "skip":
+		delete(m.active, ev.ID)
+		a.ui.log("media", "skipped %s", filepath.Base(ev.Path))
 	case "post":
 		if ev.Post != nil {
 			ev.Post.id, ev.Post.data = ev.ID, ev.Data
 			m.posts[ev.ID] = ev.Post
+			what := squeeze(firstSet(ev.Post.Title, plainText(ev.Post.Text), "no text"))
+			a.ui.log("post", "%d: %s", ev.ID, strings.Join(strings.Fields(ev.Post.Date+" "+ev.Post.Author+": "+shorten(what, 80)), " "))
 		}
 	case "progress":
 		m.active[ev.ID] = ev.N
@@ -837,15 +883,20 @@ func (a *app) mediaEvent(m *media, ev *event, v values) {
 		m.files[ev.Path] = ev
 		if !ev.Linked {
 			m.bytes += ev.Size
+			a.ui.log("media", "saved %s, %s", filepath.Base(ev.Path), formatBytes(ev.Size))
+		} else {
+			a.ui.log("media", "in the store already: %s, %s", filepath.Base(ev.Path), formatBytes(ev.Size))
 		}
 	case "fail":
 		delete(m.active, ev.ID)
+		a.ui.log("media", "failed: %s", logURL(ev.URL))
 		m.failed = append(m.failed, failInfo{cleanURL(ev.URL), "download failed"})
 		if p := m.posts[ev.PostID]; p != nil {
 			p.failed = true
 		}
 	case "stopped":
 		m.stopped = ev.N
+		a.ui.log("media", "stopping, the last %s were saved before", plural(int(ev.N), "post"))
 	case "log":
 		if m.logged[ev.Msg] {
 			return
@@ -853,12 +904,14 @@ func (a *app) mediaEvent(m *media, ev *event, v values) {
 		m.logged[ev.Msg] = true
 		m.login = m.login || reNeedsLogin.MatchString(ev.Msg)
 		m.denied = m.denied || strings.Contains(ev.Msg, "[error] 403 Forbidden") || strings.Contains(ev.Msg, "HttpError: '403 Forbidden")
-		if v.get("output") == "verbose" || strings.Contains(ev.Msg, "[error]") ||
-			v.get("output") == "normal" && strings.Contains(ev.Msg, "[warning]") {
+		if strings.Contains(ev.Msg, "[error]") || v.get("output") != "quiet" && strings.Contains(ev.Msg, "[warning]") {
 			a.ui.warn("%s", shorten(ev.Msg, 220))
+		} else {
+			a.ui.log("gallery", "%s", shorten(ev.Msg, 500))
 		}
 	case "done":
 		m.status = ev.Status
+		a.ui.log("media", "gallery-dl is done: %s, %s, %d failed", plural(len(m.posts), "post"), plural(len(m.files), "file"), len(m.failed))
 	}
 }
 
@@ -941,6 +994,9 @@ func (a *app) finish(ctx context.Context, d *details, lossless, top, dir string,
 		paths = append(paths, p)
 		return nil
 	})
+	if len(paths) > 0 {
+		a.ui.log("check", "calculating checksums of %s", plural(len(paths), "media file"))
+	}
 	infos := make([]fileInfo, len(paths))
 	parallel(len(paths), func(i int) {
 		sha, size, _, err := st.ingest(paths[i])
@@ -980,7 +1036,11 @@ func (a *app) finish(ctx context.Context, d *details, lossless, top, dir string,
 		removeEmpty(filepath.Dir(dir), top)
 		return exitFailed
 	}
+	if len(m.posts) > 0 {
+		a.ui.log("write", "writing Posts/ and a page with %s", plural(len(m.posts), "post"))
+	}
 	a.showPosts(d, dir, page, m, infos, paths, shell, look)
+	a.ui.log("write", "writing details.json, %s", plural(len(d.Files), "file"))
 	if err := writeJSON(filepath.Join(dir, "details.json"), d, 0o644); err != nil {
 		a.ui.fail("could not write details.json: %v", err)
 		return exitPartial

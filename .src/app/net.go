@@ -323,6 +323,13 @@ type fetchError struct {
 func (e *fetchError) Error() string { return e.msg }
 
 // get sends a request, retrying temporary failures.
+type logKey struct{}
+
+// withLog makes get report its retries.
+func withLog(ctx context.Context, log func(part, format string, args ...any)) context.Context {
+	return context.WithValue(ctx, logKey{}, log)
+}
+
 func get(ctx context.Context, c *http.Client, addr string, header http.Header, retries int) (*http.Response, error) {
 	for try := 0; ; try++ {
 		req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
@@ -351,6 +358,9 @@ func get(ctx context.Context, c *http.Client, addr string, header http.Header, r
 		}
 		if try >= retries || wait > 2*time.Minute {
 			return nil, err
+		}
+		if log, ok := ctx.Value(logKey{}).(func(string, string, ...any)); ok {
+			log("retry", "%s in %s, try %d of %d: %s", logURL(addr), wait.Round(100*time.Millisecond), try+1, retries, explain(err))
 		}
 		select {
 		case <-ctx.Done():
