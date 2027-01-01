@@ -361,7 +361,8 @@ func embedFile(f string, size int64) string {
 	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".svg", ".bmp":
 		return fmt.Sprintf(`<a href="%s"><img src="%s" loading="lazy" alt=""></a>`, src, src)
 	case ".mp4", ".webm", ".mov", ".m4v", ".mkv":
-		return fmt.Sprintf(`<video src="%s" controls preload="metadata"></video>`, src)
+		// not every browser plays every one of these
+		return fmt.Sprintf(`<div><video src="%s" controls preload="metadata"></video><small><a href="%s">%s</a> %s</small></div>`, src, src, html.EscapeString(path.Base(f)), formatBytes(max(size, 0)))
 	case ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac", ".aac":
 		return fmt.Sprintf(`<audio src="%s" controls preload="none"></audio>`, src)
 	}

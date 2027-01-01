@@ -23,20 +23,26 @@ ROOT = os.path.dirname(SRC)
 DIST = os.path.join(SRC, "app", "dist")
 LOCK = os.path.join(DIST, "requirements.json")
 
-# system: (executable, Python build, Tor build)
+# system: (executable, Python build, Tor build, Python wheels)
 TARGETS = {
     "linux/amd64"  : ("gallery-dla",
-                      "x86_64-unknown-linux-gnu", "linux-x86_64"),
+                      "x86_64-unknown-linux-gnu", "linux-x86_64",
+                      "manylinux_2_28_x86_64"),
     "linux/arm64"  : ("gallery-dla-linux-arm64",
-                      "aarch64-unknown-linux-gnu", "linux-aarch64"),
+                      "aarch64-unknown-linux-gnu", "linux-aarch64",
+                      "manylinux_2_28_aarch64"),
     "darwin/arm64" : ("gallery-dla-macos-arm64",
-                      "aarch64-apple-darwin", "macos-aarch64"),
+                      "aarch64-apple-darwin", "macos-aarch64",
+                      "macosx_[0-9_]+_arm64"),
     "darwin/amd64" : ("gallery-dla-macos-intel",
-                      "x86_64-apple-darwin", "macos-x86_64"),
+                      "x86_64-apple-darwin", "macos-x86_64",
+                      "macosx_[0-9_]+_x86_64"),
     "windows/amd64": ("gallery-dla-windows.exe",
-                      "x86_64-pc-windows-msvc", "windows-x86_64"),
+                      "x86_64-pc-windows-msvc", "windows-x86_64",
+                      "win_amd64"),
     "windows/arm64": ("gallery-dla-windows-arm64.exe",
-                      "aarch64-pc-windows-msvc", "windows-x86_64"),
+                      "aarch64-pc-windows-msvc", "windows-x86_64",
+                      "win_arm64"),
 }
 PYTHON = "3.13"
 PACKAGES = ("requests", "urllib3", "certifi", "idna",
@@ -70,12 +76,29 @@ def pypi(name, version=""):
     sys.exit(f"no pure Python wheel for {name}")
 
 
+def wheels(name, tag):
+    """One file per system, of packages that are not only Python"""
+    data = json.loads(fetch(f"https://pypi.org/pypi/{name}/json"))
+    title = {"pillow": "Pillow", "imageio-ffmpeg": "FFmpeg imageio"}[name]
+    found = {}
+    for target, (*_, system) in TARGETS.items():
+        for file in data["urls"]:
+            if re.search(rf"-{tag}-(\w+\.)?{system}\.whl$", file["filename"]):
+                found[target] = {
+                    "name": title + " " + data["info"]["version"],
+                    "url": file["url"], "size": file["size"],
+                    "sha256": file["digests"]["sha256"],
+                }
+    assert set(found) == set(TARGETS), (name, sorted(found))
+    return found
+
+
 def lock():
     release = json.loads(fetch(
         "https://api.github.com/repos/astral-sh/"
         "python-build-standalone/releases/latest"))
     python = {}
-    for target, (_, build, _) in TARGETS.items():
+    for target, (_, build, *_) in TARGETS.items():
         for asset in release["assets"]:
             name = asset["name"]
             if name.startswith(f"cpython-{PYTHON}.") and name.endswith(
@@ -95,7 +118,7 @@ def lock():
     sums = dict(reversed(line.split()) for line in fetch(
         base + "sha256sums-signed-build.txt").decode().splitlines())
     tor = {}
-    for target, (_, _, build) in TARGETS.items():
+    for target, (_, _, build, _) in TARGETS.items():
         name = f"tor-expert-bundle-{build}-{version}.tar.gz"
         tor[target] = {
             "name": f"Tor {version}", "url": base + name,
@@ -105,7 +128,7 @@ def lock():
     release = json.loads(fetch(
         "https://api.github.com/repos/denoland/deno/releases/latest"))
     deno = {}
-    for target, (_, build, _) in TARGETS.items():
+    for target, (_, build, *_) in TARGETS.items():
         for asset in release["assets"]:
             if asset["name"] == f"deno-{build}.zip":
                 deno[target] = {
@@ -127,6 +150,9 @@ def lock():
         "yt-dlp": [video, pypi("yt-dlp-ejs", helper)],
         "deno": deno,
         "tor": tor,
+        "pillow": wheels("pillow", "cp" + PYTHON.replace(".", "") + "-cp"
+                         + PYTHON.replace(".", "")),
+        "ffmpeg": wheels("imageio-ffmpeg", "py3-none"),
     }
     assert set(python) == set(tor) == set(deno) == set(TARGETS)
     os.makedirs(DIST, exist_ok=True)
@@ -139,6 +165,7 @@ def lock():
 def bundle_engine():
     """Pack gallery-dl and its adapter, byte-identical for equal sources"""
     files = {"gdla_engine.py": os.path.join(SRC, "engine", "gdla_engine.py"),
+             "gdla_convert.py": os.path.join(SRC, "engine", "gdla_convert.py"),
              "LICENSE": os.path.join(SRC, "gallery-dl", "LICENSE")}
     for package in (os.path.join(SRC, "gallery-dl", "gallery_dl"),
                     os.path.join(SRC, "engine", "gdla_sites")):

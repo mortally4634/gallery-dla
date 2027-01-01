@@ -19,6 +19,19 @@ DEFAULTS = {
     "facebook" : {"author-followups": True},
     "instagram": {"metadata": True},
     "tiktok"   : {"photos": True, "audio": True},
+    # the best these sites have
+    "deviantart": {"original": True, "quality": "png"},
+    "kemono"   : {"original": True},
+    "khinsider": {"format": "flac"},
+    "luscious" : {"gif": True},
+    "reactor"  : {"gif": True},
+    "imgur"    : {"mp4": False},
+}
+
+# all frames of an animation, to be joined without changing them
+ANIMATIONS = {
+    "pixiv"   : {"ugoira": "original"},
+    "Danbooru": {"ugoira": True},
 }
 
 # extra options when replies were asked for
@@ -89,6 +102,9 @@ def tune(extr, opts):
 
     options = {key: (value, None) for key, value in
                DEFAULTS.get(category, {}).items()}
+    if opts.get("animations"):
+        for key, value in ANIMATIONS.get(category, {}).items():
+            options[key] = (value, None)
     options.update(feed_options(category, opts.get("feed") or {}))
     if opts.get("replies"):
         for key, value in REPLIES.get(category, {}).items():
@@ -116,7 +132,47 @@ def tune(extr, opts):
 
 def patch():
     """Adjust site modules"""
-    from gallery_dl.extractor import twitter, patreon
+    from gallery_dl import exception
+    from gallery_dl.downloader import http, ytdl
+    from gallery_dl.extractor import deviantart, twitter, patreon
+
+    # .mkv holds every combination of streams, so none has to be converted
+    ytdl.compatible_formats = lambda formats: False
+
+    # A small file whose size the server does not tell can be read completely
+    # while its type is checked. gallery-dl then takes it for an empty one.
+    for name in ("receive", "_receive_rate"):
+        def wrap(receive):
+            def receive_rest(self, fp, content, size, offset):
+                done = receive(self, fp, content, size, offset)
+                if not done and size is None and \
+                        0 < offset <= self.chunk_size:
+                    return offset
+                return done
+            return receive_rest
+        setattr(http.HttpDownloader, name,
+                wrap(getattr(http.HttpDownloader, name)))
+
+    # DeviantArt only gives out a few original files a week. Without this,
+    # the first one it refuses would end the whole download.
+    extract = deviantart.DeviantartExtractor._extract_content
+
+    def extract_content(self, deviation):
+        try:
+            return extract(self, deviation)
+        except exception.AuthorizationError:
+            if not self.original:
+                raise
+        self.log.warning(
+            "%s: DeviantArt refused the original file, "
+            "saving the largest picture it shows", deviation["index"])
+        original, self.original = self.original, False
+        try:
+            return extract(self, deviation)
+        finally:
+            self.original = original
+
+    deviantart.DeviantartExtractor._extract_content = extract_content
 
     # name X's files after the post and X's own name for the file
     twitter.TwitterExtractor.filename_fmt = \

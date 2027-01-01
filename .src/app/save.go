@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.4.1"
+const version = "1.5.0"
 
 type app struct {
 	home  string
@@ -71,6 +71,8 @@ type fileInfo struct {
 	SHA256 string `json:"sha256"`
 	URL    string `json:"url,omitempty"`
 	Type   string `json:"type,omitempty"`
+	// what was downloaded, if this was made from it
+	Originals []original `json:"converted_from,omitempty"`
 }
 
 type failInfo struct {
@@ -469,20 +471,21 @@ func expandHome(p string) string {
 
 // media collects the engine's reports.
 type media struct {
-	mu       sync.Mutex
-	active   map[int]int64
-	bytes    int64
-	files    map[string]*event // by path
-	failed   []failInfo
-	category string
-	posts    map[int]*post
-	logged   map[string]bool
-	none     bool
-	login    bool  // the site asked for a login
-	denied   bool  // the site answered 403, which can have other reasons
-	stopped  int64 // posts already saved before, if that ended the job
-	status   int
-	err      error
+	mu        sync.Mutex
+	active    map[int]int64
+	bytes     int64
+	files     map[string]*event // by path
+	failed    []failInfo
+	category  string
+	posts     map[int]*post
+	logged    map[string]bool
+	converted conversion
+	none      bool
+	login     bool  // the site asked for a login
+	denied    bool  // the site answered 403, which can have other reasons
+	stopped   int64 // posts already saved before, if that ended the job
+	status    int
+	err       error
 }
 
 func (m *media) progress() (files int, bytes int64) {
@@ -681,6 +684,10 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 			Tor: useTor, Login: account, Cache: filepath.Join(a.vault.dir, "cache.sqlite3"),
 			Feed: map[string]string{}, StopAfter: v.num("stop-after"),
 		}
+		if v.get("names") == "original" {
+			job.Names = "original"
+		}
+		job.Animations = v.get("ugoira") == "mkv" && v.get("lossless") != "off" && hasFFmpeg()
 		if v.on("metadata") {
 			job.Metadata = filepath.Join(dir, metaDir)
 		}
@@ -749,7 +756,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	if m.stopped == 0 {
 		d.Content = contentOptions(v, extra)
 	}
-	code := a.finish(d, root, dir, st, ps, av, page, pageErr, m, interrupted, rule.shell, v.view())
+	code := a.finish(ctx, d, v.get("lossless"), root, dir, st, ps, av, page, pageErr, m, interrupted, rule.shell, v.view())
 	wantsLogin := !interrupted && (m.login || m.status&16 != 0 || m.denied && rule.login != "" || errors.Is(pageErr, errLogin))
 	if code == exitOK && loginOf(own, host) != "" {
 		wantsLogin = false // it only mentioned cookies
@@ -877,7 +884,7 @@ func (m *media) dropTextPosts() {
 }
 
 // finish records and deduplicates everything that was downloaded.
-func (a *app) finish(d *details, top, dir string, st *store, ps, av *pageSaver, page *pageResult,
+func (a *app) finish(ctx context.Context, d *details, lossless, top, dir string, st *store, ps, av *pageSaver, page *pageResult,
 	pageErr error, m *media, interrupted, shell bool, look view) int {
 
 	if page != nil {
@@ -899,7 +906,7 @@ func (a *app) finish(d *details, top, dir string, st *store, ps, av *pageSaver, 
 			if r.err != nil {
 				d.Failed = append(d.Failed, failInfo{cleanURL(r.url), explain(r.err)})
 			} else if r.name != "" {
-				d.Files = append(d.Files, fileInfo{filesDir + r.name, r.size, r.sha, cleanURL(r.url), r.ctype})
+				d.Files = append(d.Files, fileInfo{Path: filesDir + r.name, Size: r.size, SHA256: r.sha, URL: cleanURL(r.url), Type: r.ctype})
 			}
 		}
 	}
@@ -911,13 +918,16 @@ func (a *app) finish(d *details, top, dir string, st *store, ps, av *pageSaver, 
 		}
 		for _, r := range av.order {
 			if r.err == nil && r.name != "" && !have[filesDir+r.name] {
-				d.Files = append(d.Files, fileInfo{filesDir + r.name, r.size, r.sha, cleanURL(r.url), r.ctype})
+				d.Files = append(d.Files, fileInfo{Path: filesDir + r.name, Size: r.size, SHA256: r.sha, URL: cleanURL(r.url), Type: r.ctype})
 			}
 		}
 	}
 
 	// media: everything in the folder, including files from postprocessors
 	root := filepath.Join(dir, mediaDir)
+	if n := m.dropHalves(); n > 0 && !interrupted {
+		a.ui.warn("%s left out, because only a part could be saved. The rest may be larger than max-size.", plural(n, "video"))
+	}
 	moveSidecars(root, filepath.Join(dir, metaDir), m.files)
 	var paths []string
 	filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
@@ -946,6 +956,7 @@ func (a *app) finish(d *details, top, dir string, st *store, ps, av *pageSaver, 
 			}
 		}
 	})
+	paths, infos = a.lossless(ctx, dir, lossless, st, m, paths, infos)
 	gotMedia := len(m.posts) > 0
 	for _, fi := range infos {
 		if fi.SHA256 != "" {
@@ -1100,6 +1111,27 @@ func metadataFiles(dir string) (out []string) {
 	return
 }
 
+// dropHalves removes videos of which yt-dlp only saved the sound or only the
+// picture. It does that when the other one is larger than max-size.
+func (m *media) dropHalves() (n int) {
+	for p, ev := range m.files {
+		if !strings.HasPrefix(ev.URL, "ytdl:") || fileSize(p) >= 0 {
+			continue
+		}
+		halves, _ := filepath.Glob(globEscape(strings.TrimSuffix(p, filepath.Ext(p))) + ".f*")
+		for _, half := range halves {
+			if m.files[half] == nil {
+				os.Remove(half)
+			}
+		}
+		delete(m.files, p)
+		m.failed = append(m.failed, failInfo{cleanURL(strings.TrimPrefix(ev.URL, "ytdl:")), "only a part of this video could be saved"})
+		m.status |= exitPartial
+		n++
+	}
+	return
+}
+
 // feedOwner returns a post by the account that wrote most of a feed. The rest
 // are quotes, reposts and replies.
 func feedOwner(posts []*post) *post {
@@ -1210,6 +1242,9 @@ func (a *app) report(d *details, dir string, ps *pageSaver, page *pageResult, pa
 			line += u.yellow(fmt.Sprintf(", %d failed", len(m.failed)))
 		}
 		u.info("%s", line)
+	}
+	if s := m.converted.String(); s != "" {
+		u.info("  quality %s", s)
 	}
 	if m.stopped > 0 {
 		u.info("%s", u.dim(fmt.Sprintf("  stopped early: the last %s were already saved before", plural(int(m.stopped), "post"))))

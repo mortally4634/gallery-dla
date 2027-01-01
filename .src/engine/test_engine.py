@@ -16,7 +16,9 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "gallery-dl")]
 
-from gallery_dl import config, cookies, extractor, formatter, job  # noqa: E402
+from gallery_dl import (  # noqa: E402
+    config, cookies, exception, extractor, formatter, job)
+from gallery_dl.extractor import deviantart  # noqa: E402
 import gdla_engine  # noqa: E402
 import gdla_sites  # noqa: E402
 
@@ -129,6 +131,43 @@ class TestNames(unittest.TestCase):
         self.assertEqual(fmt(post), "1_2.jpg")
         self.assertIn("avatar", extractor.twitter.
                       TwitterAvatarExtractor.filename_fmt)
+
+
+class TestQuality(unittest.TestCase):
+
+    def setUp(self):
+        config.clear()
+        self.addCleanup(config.clear)
+
+    def test_best_version(self):
+        for url, animations, key, value in (
+            ("https://danbooru.donmai.us/posts/1", True, "ugoira", True),
+            ("https://danbooru.donmai.us/posts/1", False, "ugoira", None),
+            ("https://www.pixiv.net/artworks/1", True, "ugoira", "original"),
+            ("https://kemono.cr/patreon/user/1", True, "original", True),
+            ("https://imgur.com/abcdefg", True, "mp4", False),
+        ):
+            config.clear()
+            extr = extractor.find(url)
+            gdla_sites.tune(extr, {"animations": animations})
+            job.Job(extr)
+            self.assertEqual(extr.config(key), value, url)
+
+    def test_deviantart_limit(self):
+        """A refused original must not end the whole download"""
+        with mock.patch.object(deviantart.DeviantartExtractor,
+                               "_extract_content"):
+            def extract(self, deviation):
+                if self.original:
+                    raise exception.AuthorizationError("limit")
+                return "preview"
+            deviantart.DeviantartExtractor._extract_content = extract
+            gdla_sites.patch()
+            extr = mock.Mock(original=True)
+            call = deviantart.DeviantartExtractor._extract_content
+            self.assertEqual(call(extr, {"index": 1}), "preview")
+            self.assertTrue(extr.original)
+            extr.log.warning.assert_called_once()
 
 
 class TestDescribe(unittest.TestCase):

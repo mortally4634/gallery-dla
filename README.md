@@ -30,8 +30,8 @@ On macOS and Linux you may first need `chmod +x FILE`. The files are not
 signed: macOS asks you to allow them under System Settings > Privacy &
 Security, and Windows may show a SmartScreen warning.
 
-The first run lists what else is needed (Python, yt-dlp, Tor, and Deno if you
-have no JavaScript runtime) and asks before downloading it. Everything comes
+The first run lists what else is needed (Python, yt-dlp, Pillow, Tor, and ffmpeg
+and Deno if you do not have them) and asks before downloading it. Everything comes
 from the projects' own servers and is checked against a fixed checksum. If you
 say no, pages can still be saved, but without gallery-dl's media and your
 browser's cookies.
@@ -45,14 +45,14 @@ Every save is one dated folder, placed in the folder you run the program from:
   index.html     opens offline, with images and styling
   page.html      the page exactly as the site sent it
   Files/         what the page shows, and profile pictures
-  Media/         full-size media
+  Media/         full-size media, as lossless files
   Posts/         one .json per post with everything the site said about it
   Metadata/      one .json per media file (--metadata off to leave out)
   details.json   link, time, title, author, and a checksum for every file
 ```
 
 A folder is only there if something is in it. All media sits directly in
-`Media/`; if two files have the same name, the second becomes `NAME.2.jpg`. A
+`Media/`; if two files have the same name, the second becomes `NAME.2.png`. A
 `directory` in your own gallery-dl configuration still makes folders. `open all` at the prompt makes and
 opens a list of the saves in the current folder.
 
@@ -78,6 +78,41 @@ How posts are shown:
 | `--order` | site | `newest` or `oldest` first, or the site's own order |
 | `--per-page N` | 500 | split long feeds into pages, 0 for never |
 | `--export` | off | also write `posts.txt`, `posts.csv` or `all` |
+
+## Quality
+
+The largest version a site offers is downloaded, or the original file where the
+site gives it out. Files keep the name they have on the site. Some sites only
+have names made by the site (X, Bluesky), and video sites have none, so you get
+the title and ID.
+
+Files that are not in a lossless format are then converted:
+
+| Downloaded | Becomes |
+| --- | --- |
+| `.jpg`, lossy `.webp`, `.avif` | `.png`, every pixel the same |
+| lossy animated `.webp` | lossless `.webp` |
+| `.mp4`, `.webm`, `.flv` and other videos | `.mkv` with the same picture and sound data, not re-encoded |
+| Pixiv and Danbooru animations | `.mkv` with the original frames |
+| `.png`, `.gif`, `.mkv`, `.mov`, `.avi` and the rest | stays as it is |
+
+Every converted file is compared with its source. If it is not exact, or cannot
+be converted (sound files, HEIC, CMYK pictures), you keep the download and the
+report says so. This cannot bring back detail the site already threw away. It
+only makes sure nothing more is lost.
+
+The downloaded files stay in `Archive/.store/`, and `details.json` names the one
+behind each converted file. This takes space: a `.png` is often two to five
+times the size of its `.jpg`, and videos are stored twice.
+
+| Option | Default | |
+| --- | --- | --- |
+| `--lossless` | on | `off` keeps files as downloaded. `full` also re-encodes videos to FFV1, which makes them 10 times as large or more and not playable in browsers |
+| `--names` | original | `site` for gallery-dl's names, which often include the post's ID, or a pattern |
+| `--ugoira` | mkv | animations: `off` for a `.zip` of smaller frames, or `webm`, `mp4`, `gif` |
+
+DeviantArt gives out about 10 original files a week. After that you get the
+largest picture it shows.
 
 ## Sites
 
@@ -117,8 +152,6 @@ the questions. The same choices as options:
 A link to a single post always saves that post and what it quotes. With
 `--stop-after`, a save holds only the new posts and the last few known ones, so
 use it once you have a full save. Posts without media do not count towards N.
-
-Files from X are named `POST-ID_FILE-NAME`.
 
 ## Options
 
@@ -167,6 +200,7 @@ python3 .src/build.py          # all systems, into releases/VERSION
 python3 .src/build.py local    # this system
 cd .src/app && go test ./...
 python3 .src/engine/test_engine.py
+python3 .src/engine/test_convert.py   # needs Pillow and ffmpeg
 ```
 
 ## Licence

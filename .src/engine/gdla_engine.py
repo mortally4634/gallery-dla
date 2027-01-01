@@ -133,8 +133,21 @@ def make_job_class(events, job_opts):
     proxy = job_opts.get("proxy")
     tor = job_opts.get("tor")
     metadata = job_opts.get("metadata")
+    names = job_opts.get("names")
     stop_after = int(job_opts.get("stop_after") or 0)
     local = threading.local()
+
+    def animation(kwdict):
+        """Which frame of a Pixiv animation a file is, -1 for a .zip"""
+        frames = kwdict.get("_ugoira_frame_data")
+        if not frames:
+            return {}
+        index = kwdict.get("_ugoira_frame_index")
+        data = {"frame": -1 if index is None else index}
+        if not index:
+            data["frames"] = [{"file": f["file"], "delay": f["delay"]}
+                              for f in frames]
+        return {"animation": data}
 
     class Out():
         """Receives a download's progress from gallery-dl"""
@@ -168,7 +181,8 @@ def make_job_class(events, job_opts):
                 self._metadata()
             events.emit(
                 "file", id=self.id, path=path, url=self.url, key=self.key,
-                size=size, linked=linked, post_id=self.post)
+                size=size, linked=linked, post_id=self.post,
+                **animation(self.pathfmt.kwdict))
 
         def _metadata(self):
             """Write what the site says about this file
@@ -245,6 +259,10 @@ def make_job_class(events, job_opts):
                 value = config_orig(key, default)
                 if key == "directory" and value is None:
                     return ()  # no folders for the site, its users, ...
+                if key == "filename" and value is None and names == "original":
+                    # the site's own pattern if there is no such name
+                    return {"_original_name":
+                            "{_original_name[b:180]}.{extension}"}
                 return value
             extr.config = config_archive
 
@@ -318,6 +336,9 @@ def make_job_class(events, job_opts):
                 self.files_seen += 1
                 if key is None or not known_object(key):
                     self.files_new += 1
+            # yt-dlp's files only have the names of streams
+            kwdict["_original_name"] = "" if url.startswith("ytdl:") else \
+                str(kwdict.get("filename") or "").strip()
             pathfmt = self._clone_pathfmt(kwdict, key, url)
 
             # gallery-dl's own download logic runs on a per-file copy
@@ -727,6 +748,9 @@ def main():
     mode = sys.argv[1]
     if mode == "media":
         return main_media()
+    if mode == "convert":
+        import gdla_convert
+        return gdla_convert.main(Events())
     if mode == "cookies":
         return main_cookies(sys.argv[2])
     if mode == "flags":

@@ -56,6 +56,8 @@ type installer struct {
 		Video    []download          `json:"yt-dlp"`
 		Deno     map[string]download `json:"deno"`
 		Tor      map[string]download `json:"tor"`
+		Images   map[string]download `json:"pillow"`
+		FFmpeg   map[string]download `json:"ffmpeg"`
 	}
 }
 
@@ -121,6 +123,45 @@ func (in *installer) tor() component {
 		regexp.MustCompile(`^(debug|docs)/`)}
 }
 
+func (in *installer) images() component {
+	return component{"pillow", "lossless images", []download{in.reqs.Images[platform()]}, nil}
+}
+
+func (in *installer) ffmpeg() component {
+	return component{"ffmpeg", "best quality and lossless videos", []download{in.reqs.FFmpeg[platform()]}, nil}
+}
+
+// systemFFmpeg tells if ffmpeg is installed and runs.
+var systemFFmpeg = sync.OnceValue(func() bool {
+	p, err := exec.LookPath("ffmpeg")
+	return err == nil && exec.Command(p, "-version").Run() == nil
+})
+
+// hasFFmpeg tells if the engine will find an ffmpeg.
+func hasFFmpeg() bool {
+	if systemFFmpeg() {
+		return true
+	}
+	in, err := newInstaller()
+	return err == nil && in.has(in.ffmpeg())
+}
+
+// nameFFmpeg gives the program from the Python package its usual name.
+func nameFFmpeg(dir string) error {
+	found, _ := filepath.Glob(filepath.Join(globEscape(dir), "imageio_ffmpeg", "binaries", "ffmpeg-*"))
+	if len(found) != 1 {
+		return errors.New("the download has no ffmpeg in it")
+	}
+	dest := filepath.Join(dir, "ffmpeg"+filepath.Ext(found[0]))
+	if runtime.GOOS != "windows" {
+		dest = filepath.Join(dir, "ffmpeg") // the rest is a version number
+	}
+	if err := os.Rename(found[0], dest); err != nil {
+		return err
+	}
+	return os.Chmod(dest, 0o755)
+}
+
 func platform() string { return runtime.GOOS + "/" + runtime.GOARCH }
 
 func (c component) id() string {
@@ -164,7 +205,10 @@ func inUse(dir string) bool {
 
 // missing lists what setup would download.
 func (in *installer) missing() (out []component) {
-	list := []component{in.python(), in.packages(), in.video(), in.tor()}
+	list := []component{in.python(), in.packages(), in.video(), in.images(), in.tor()}
+	if !systemFFmpeg() {
+		list = append(list, in.ffmpeg())
+	}
 	if name, _ := systemJS(); name == "" {
 		list = append(list, in.deno())
 	}
@@ -246,6 +290,13 @@ func (in *installer) install(ctx context.Context, client *http.Client, list []co
 				}
 				if err != nil {
 					errs[i] = fmt.Errorf("%s: %s", f.Name, explain(err))
+					cancel()
+					return
+				}
+			}
+			if c.name == "ffmpeg" {
+				if err := nameFFmpeg(dest); err != nil {
+					errs[i] = err
 					cancel()
 					return
 				}
@@ -471,7 +522,7 @@ func (a *app) setup(c *console, force, yes bool) bool {
 		return usable()
 	}
 
-	a.ui.print(a.ui.bold("First run: these are needed and will be downloaded"))
+	a.ui.print(a.ui.bold("These are needed and will be downloaded once"))
 	for _, comp := range list {
 		host := ""
 		if u, err := url.Parse(comp.files[0].URL); err == nil {

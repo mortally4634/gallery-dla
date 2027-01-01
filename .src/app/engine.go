@@ -59,12 +59,28 @@ func (e *engine) find() error {
 		python = filepath.Join(dirs.path(dirs.python()), "python", "python.exe")
 	}
 	lib := dirs.path(dirs.packages())
-	if v := dirs.video(); dirs.has(v) {
-		lib += string(os.PathListSeparator) + dirs.path(v)
+	for _, c := range []component{dirs.video(), dirs.images()} {
+		if dirs.has(c) {
+			lib += string(os.PathListSeparator) + dirs.path(c)
+		}
+	}
+	if c := dirs.ffmpeg(); !systemFFmpeg() && dirs.has(c) {
+		env = addPath(env, dirs.path(c))
 	}
 	e.env = append(env, "GDLA_LIB="+lib)
 	e.command = []string{python, "-I", "-B", filepath.Join(engineDir, "gdla_engine.py")}
 	return nil
+}
+
+// addPath lets the engine and its helpers find programs in dir.
+func addPath(env []string, dir string) []string {
+	for i, kv := range env {
+		if key, val, _ := strings.Cut(kv, "="); strings.EqualFold(key, "PATH") {
+			env[i] = key + "=" + dir + string(os.PathListSeparator) + val
+			return env
+		}
+	}
+	return append(env, "PATH="+dir)
 }
 
 func (e *engine) cmd(args ...string) (*exec.Cmd, error) {
@@ -124,6 +140,10 @@ type mediaJob struct {
 	Metadata  string            `json:"metadata,omitempty"` // folder for a .json per file
 	// JavaScript runtime for yt-dlp, by name
 	JS map[string]string `json:"js,omitempty"`
+	// "original" for the sites' own file names
+	Names string `json:"names"`
+	// get all frames of animations, for joining them afterwards
+	Animations bool `json:"animations"`
 }
 
 type event struct {
@@ -141,6 +161,15 @@ type event struct {
 	PostID   int             `json:"post_id"`
 	Post     *post           `json:"post"`
 	Data     json.RawMessage `json:"data"`
+	// part of a Pixiv animation, which has a file per frame
+	Animation *animation `json:"animation"`
+	// of a converted file
+	Ext string `json:"ext"`
+}
+
+type animation struct {
+	Frame  int             `json:"frame"`            // -1 if the file has all of them
+	Frames json.RawMessage `json:"frames,omitempty"` // only with the first
 }
 
 // standby is an engine process that has loaded everything and waits for work.

@@ -51,10 +51,11 @@ var settings = []setting{
 	{"Media", "tags", "", "", nil, "only posts with these tags", "--tags-whitelist"},
 	{"Media", "no-tags", "", "", nil, "skip posts with these tags", "--tags-blacklist"},
 	{"Media", "filter", "", "", nil, "gallery-dl filter expression", ""},
-	{"Media", "names", "", "", nil, "file name pattern, e.g. {id}.{extension}", "--filename"},
+	{"Media", "lossless", "on", "on full off", nil, "on: images to .png, videos to .mkv without re-encoding them, full: videos to FFV1 (huge)", ""},
+	{"Media", "names", "original", "", nil, "original, site for gallery-dl's own names, or a pattern like {id}.{extension}", "--filename"},
 	{"Media", "replies", "off", "off on", nil, "also save other people's replies to a post (X, Bluesky)", ""},
 	{"Media", "video", "auto", "auto on off", nil, "yt-dlp: auto for known video sites, on for any site", ""},
-	{"Media", "ugoira", "off", "off webm mp4 gif", nil, "convert Pixiv animations (needs ffmpeg)", ""},
+	{"Media", "ugoira", "mkv", "mkv off webm mp4 gif", nil, "Pixiv animations, mkv: all original frames unchanged, off: a .zip of smaller ones", ""},
 	{"Media", "metadata", "on", "on off", nil, "write a .json for every media file to Metadata/", ""},
 	{"Media", "info", "off", "off on", nil, "write gallery info to Metadata/", ""},
 	{"Media", "tag-files", "off", "off on", nil, "write tags to .txt files in Metadata/", ""},
@@ -196,7 +197,7 @@ func afterColon(s string) string {
 func (v values) engineArgs() []string {
 	var args []string
 	for _, s := range settings {
-		if val := v[s.key]; val != "" && s.flag != "" {
+		if val := v[s.key]; val != "" && s.flag != "" && !(s.key == "names" && (val == "original" || val == "site")) {
 			switch s.check {
 			case reSize, reRate: // gallery-dl ignores values like 50MB
 				parts := strings.Split(val, "-")
@@ -240,7 +241,7 @@ func (v values) engineArgs() []string {
 			args = append(args, arg)
 		}
 	}
-	if u := v.get("ugoira"); u != "off" {
+	if u := v.get("ugoira"); u != "off" && u != "mkv" { // mkv: see lossless()
 		args = append(args, "--ugoira="+u)
 	}
 	if p := v.get("pack"); p != "off" {

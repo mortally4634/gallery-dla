@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"io/fs"
 	"net"
@@ -1540,5 +1544,194 @@ class FixtureExtractor(Extractor):
 				t.Errorf("%s is not on the page", f.Name())
 			}
 		}
+	}
+}
+
+// Lossy files are replaced by lossless ones under their original names, and
+// what was downloaded stays in the store.
+func TestLossless(t *testing.T) {
+	if exec.Command("python3", "-c", "import PIL").Run() != nil || exec.Command("ffmpeg", "-version").Run() != nil {
+		t.Skip("needs Pillow and ffmpeg")
+	}
+	made := t.TempDir()
+	out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x48", "-pix_fmt", "yuv420p", filepath.Join(made, "v.mp4")).CombinedOutput()
+	if err != nil {
+		t.Skip("ffmpeg: ", string(out))
+	}
+	video, _ := os.ReadFile(filepath.Join(made, "v.mp4"))
+	pic := func(shade uint8) *image.RGBA {
+		im := image.NewRGBA(image.Rect(0, 0, 40, 30))
+		for i := range im.Pix {
+			im.Pix[i] = uint8(i)*shade | 3
+		}
+		return im
+	}
+	jpg := func(shade uint8) []byte {
+		var b bytes.Buffer
+		jpeg.Encode(&b, pic(shade), &jpeg.Options{Quality: 60})
+		return b.Bytes()
+	}
+	var b bytes.Buffer
+	png.Encode(&b, pic(9))
+	files := map[string][]byte{
+		"/1/My photo.jpg": jpg(1), "/1/My photo.png": b.Bytes(), "/1/clip.mp4": video, "/1/broken.jpg": []byte("\xff\xd8\xffnot really"),
+		"/2/My photo.jpg": jpg(2), "/2/77_ugoira0.jpg": jpg(3), "/2/77_ugoira1.jpg": jpg(4),
+	}
+	hits := atomic.Int64{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write(files[r.URL.Path])
+	}))
+	defer srv.Close()
+	a := testApp(t)
+	t.Setenv("XDG_CONFIG_HOME", a.home)
+	mods := t.TempDir()
+	os.WriteFile(filepath.Join(mods, "fixture.py"), []byte(`
+from gallery_dl.extractor.common import Extractor, Message
+from gallery_dl import text
+class FixtureExtractor(Extractor):
+    category = "fixture"
+    subcategory = "feed"
+    filename_fmt = "{post}_{num}.{extension}"
+    archive_fmt = "{post}_{num}"
+    pattern = r"(https?://127\.0\.0\.1:\d+)/feed"
+    example = "http://127.0.0.1:1/feed"
+    def items(self):
+        for post, names in ((1, ("My photo.jpg", "My photo.png", "clip.mp4", "broken.jpg")),
+                            (2, ("My photo.jpg", "77_ugoira0.jpg", "77_ugoira1.jpg"))):
+            yield Message.Directory, "", {"post": post, "content": "post"}
+            for num, name in enumerate(names):
+                data = text.nameext_from_name(name, {"post": post, "num": num, "content": "post"})
+                if "ugoira" in name:
+                    data["_ugoira_frame_data"] = [{"file": "0.jpg", "delay": 90}, {"file": "1.jpg", "delay": 200}]
+                    data["_ugoira_frame_index"] = num - 1
+                yield Message.Url, f"{self.groups[0]}/{post}/{text.quote(name)}", data
+`), 0o644)
+	writeFile(filepath.Join(a.home, "gallery-dl", "config.json"), []byte(fmt.Sprintf(`{"extractor": {"module-sources": [%q, null]}}`, mods)), 0o644)
+	save := func(lossless string) (string, details, map[string]bool) {
+		t.Helper()
+		if code := a.save(context.Background(), srv.URL+"/feed", values{"browser": "none", "mode": "media", "lossless": lossless}, nil); code != exitOK {
+			t.Fatalf("exit %d", code)
+		}
+		dir := findSaves(filepath.Join(a.home, "Archive"))[0]
+		var d details
+		readJSON(filepath.Join(dir, "details.json"), &d)
+		names := map[string]bool{}
+		list, _ := os.ReadDir(filepath.Join(dir, "Media"))
+		for _, f := range list {
+			names[f.Name()] = true
+			if fileSize(filepath.Join(dir, "Metadata", f.Name()+".json")) < 0 {
+				t.Errorf("no metadata for %s", f.Name())
+			}
+		}
+		if meta, _ := os.ReadDir(filepath.Join(dir, "Metadata")); len(meta) != len(list) {
+			t.Errorf("%d files have %d metadata files", len(list), len(meta))
+		}
+		if hidden, _ := filepath.Glob(filepath.Join(dir, ".*")); len(hidden) > 0 {
+			t.Error("left behind", hidden)
+		}
+		return dir, d, names
+	}
+
+	var dirs []string
+	st := a.store(filepath.Join(a.home, "Archive"))
+	for range 2 { // the second save takes all of it from the store
+		dir, d, names := save("on")
+		dirs = append(dirs, dir)
+		if len(names) != 6 || !names["My photo.png"] || !names["My photo.jpg.png"] || !names["My photo.2.png"] || !names["clip.mkv"] || !names["broken.jpg"] || !names["77.mkv"] {
+			t.Fatal(names)
+		}
+		shots := map[string]bool{}
+		for _, f := range d.Files {
+			for _, o := range f.Originals {
+				b, err := os.ReadFile(st.object(o.SHA256))
+				if err != nil || hashString(string(b)) != o.SHA256 || int64(len(b)) != o.Size {
+					t.Error("the download is gone:", o, err)
+				}
+				if o.Name == "My photo.jpg" || o.Name == "My photo.2.jpg" {
+					shots[o.Name] = true
+					want, _ := jpeg.Decode(bytes.NewReader(b))
+					fp, _ := os.Open(filepath.Join(dir, f.Path))
+					got, err := png.Decode(fp)
+					fp.Close()
+					if err != nil || got.Bounds() != want.Bounds() {
+						t.Error(f.Path, err)
+					}
+				}
+			}
+			if f.Path == "Media/77.mkv" && len(f.Originals) != 2 {
+				t.Error("frames", f.Originals)
+			}
+		}
+		if len(shots) != 2 {
+			t.Error("photos", shots)
+		}
+		page, _ := os.ReadFile(filepath.Join(dir, "index.html"))
+		for name := range names {
+			if !strings.Contains(string(page), strings.ReplaceAll(name, " ", "%20")) {
+				t.Errorf("%s is not on the page", name)
+			}
+		}
+		if a.verify(dir) != exitOK {
+			t.Error("verify")
+		}
+	}
+	if n := hits.Load(); n > 9 {
+		t.Errorf("%d requests, files were downloaded again", n)
+	}
+
+	// a file that already has the right name
+	files["/1/clip.mp4"], _ = os.ReadFile(filepath.Join(dirs[0], "Media", "clip.mkv"))
+	a.ui.quiet = true
+	if code := a.save(context.Background(), srv.URL+"/feed", values{"browser": "none", "mode": "media", "lossless": "full", "refetch": "on"}, nil); code != exitOK {
+		t.Fatal("full:", code)
+	}
+	full := findSaves(filepath.Join(a.home, "Archive"))[0]
+	dirs = append(dirs, full)
+	if list, _ := filepath.Glob(filepath.Join(full, "Media", "clip*")); len(list) != 1 || filepath.Base(list[0]) != "clip.mkv" {
+		t.Error("full:", list)
+	}
+	if b, _ := os.ReadFile(filepath.Join(full, "Media", "clip.mkv")); !bytes.Contains(b, []byte("FFV1")) || a.verify(full) != exitOK {
+		t.Error("full: not FFV1")
+	}
+
+	if n, _ := st.prune(); n != 0 {
+		t.Error("pruned", n, "files of existing saves")
+	}
+	dir, _, names := save("off")
+	if len(names) != 7 || !names["My photo.jpg"] || !names["clip.mp4"] {
+		t.Error("off:", names)
+	}
+	for _, d := range append(dirs, dir) {
+		os.RemoveAll(d)
+	}
+	st.prune()
+	filepath.WalkDir(filepath.Join(st.dir, "objects"), func(p string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			t.Error("not pruned", p)
+		}
+		return nil
+	})
+}
+
+// yt-dlp leaves the sound of a video whose picture is larger than max-size.
+func TestHalfVideo(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte("x"), 0o644)
+		return p
+	}
+	half, other, whole := file("A [1].f251.webm"), file("A [1] b.f251.webm"), file("B.mkv")
+	m := &media{files: map[string]*event{
+		filepath.Join(dir, "A [1].mkv"): {URL: "ytdl:https://a.test/1"},
+		whole:                           {URL: "ytdl:https://a.test/2"},
+		filepath.Join(dir, "gone.jpg"):  {URL: "https://a.test/3"}, // moved by a postprocessor
+	}}
+	if n := m.dropHalves(); n != 1 || len(m.failed) != 1 || len(m.files) != 2 || m.status == 0 {
+		t.Error(n, m.failed, m.files, m.status)
+	}
+	if fileSize(half) >= 0 || fileSize(other) < 0 || fileSize(whole) < 0 {
+		t.Error("wrong files removed")
 	}
 }

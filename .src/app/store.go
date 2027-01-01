@@ -17,6 +17,7 @@ import (
 //	objects/<aa>/<sha256>  file contents
 //	urls/<aa>/<sha256>     what a page file's address returned last time
 //	media/<aa>/<sha256>    which file a gallery-dl item ID belongs to
+//	lossless/<aa>/<sha256> which file a downloaded one was converted to
 type store struct{ dir string }
 
 func hashString(s string) string {
@@ -120,8 +121,9 @@ func (s *store) setMedia(key, sha string) {
 
 // prune deletes stored files that no save refers to any more.
 func (s *store) prune() (count int, freed int64) {
+	keep := s.originals()
 	filepath.Walk(filepath.Join(s.dir, "objects"), func(p string, fi os.FileInfo, err error) error {
-		if err == nil && fi.Mode().IsRegular() && linkCount(p, fi) == 1 && os.Remove(p) == nil {
+		if err == nil && fi.Mode().IsRegular() && linkCount(p, fi) == 1 && !keep[fi.Name()] && os.Remove(p) == nil {
 			count++
 			freed += fi.Size()
 		}
