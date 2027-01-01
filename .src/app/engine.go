@@ -121,6 +121,7 @@ type mediaJob struct {
 	Feed      map[string]string `json:"feed"`
 	Given     []string          `json:"given"`
 	StopAfter int               `json:"stop_after"`
+	Metadata  string            `json:"metadata,omitempty"` // folder for a .json per file
 	// JavaScript runtime for yt-dlp, by name
 	JS map[string]string `json:"js,omitempty"`
 }

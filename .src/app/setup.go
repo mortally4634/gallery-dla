@@ -148,8 +148,18 @@ func (c component) title() string {
 func (in *installer) path(c component) string { return filepath.Join(in.dir, c.id()) }
 
 func (in *installer) has(c component) bool {
-	fi, err := os.Stat(in.path(c))
-	return err == nil && fi.IsDir()
+	return inUse(in.path(c))
+}
+
+// inUse tells if a component's folder exists, and marks it as used now.
+func inUse(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	now := time.Now()
+	os.Chtimes(dir, now, now)
+	return true
 }
 
 // missing lists what setup would download.
@@ -261,11 +271,12 @@ func (in *installer) install(ctx context.Context, client *http.Client, list []co
 	return nil
 }
 
-// removeOld deletes other versions of a component.
+// removeOld deletes other versions of a component, except those used in the
+// last week: another version of this program may be running from them.
 func (in *installer) removeOld(name, keep string) {
 	old, _ := filepath.Glob(filepath.Join(in.dir, name+"-????????????"))
 	for _, dir := range old {
-		if dir != keep {
+		if fi, err := os.Stat(dir); dir != keep && err == nil && time.Since(fi.ModTime()) > 7*24*time.Hour {
 			os.RemoveAll(dir)
 		}
 	}
@@ -399,7 +410,7 @@ func (in *installer) unpackEngine() (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(in.dir, "gallery-dl-"+hex.EncodeToString(h.Sum(nil))[:12])
-	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+	if inUse(dir) {
 		return dir, nil
 	}
 	if err := os.MkdirAll(in.dir, 0o755); err != nil {

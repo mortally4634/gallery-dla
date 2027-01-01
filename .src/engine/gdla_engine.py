@@ -132,6 +132,7 @@ def make_job_class(events, job_opts):
     store = job_opts.get("store")
     proxy = job_opts.get("proxy")
     tor = job_opts.get("tor")
+    metadata = job_opts.get("metadata")
     stop_after = int(job_opts.get("stop_after") or 0)
     local = threading.local()
 
@@ -163,9 +164,34 @@ def make_job_class(events, job_opts):
                 size = os.stat(path).st_size
             except OSError:
                 size = 0  # moved or removed by a postprocessor
+            if metadata:
+                self._metadata()
             events.emit(
                 "file", id=self.id, path=path, url=self.url, key=self.key,
                 size=size, linked=linked, post_id=self.post)
+
+        def _metadata(self):
+            """Write what the site says about this file
+
+            gallery-dl's own option leaves out reused files.
+            """
+            path = self.pathfmt.path
+            rel = os.path.relpath(path, job_opts["dir"])
+            if rel.startswith(os.pardir):
+                rel = os.path.basename(path)
+            dest = os.path.abspath(os.path.join(metadata, rel + ".json"))
+            if util.WINDOWS and not dest.startswith("\\\\"):
+                dest = "\\\\?\\" + dest
+            try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest + ".part", "w", encoding="utf-8") as fp:
+                    json.dump(util.filter_dict(self.pathfmt.kwdict), fp,
+                              ensure_ascii=False, indent=4, default=str)
+                    fp.write("\n")
+                os.replace(dest + ".part", dest)
+            except (OSError, ValueError, TypeError) as exc:
+                events.emit("log", msg="[metadata][warning] "
+                            f"{exc.__class__.__name__}: {exc}")
 
     class Shared():
         """State common to a job and its children"""

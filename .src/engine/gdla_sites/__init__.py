@@ -135,6 +135,11 @@ NAME = ("nick", "displayName", "display_name", "full_name", "fullname",
 HANDLE = ("handle", "acct", "uniqueId", "screen_name", "username", "name")
 TEXT = ("content", "selftext", "body", "text_raw", "text", "caption",
         "description", "desc", "summary")
+AVATAR = ("profile_image", "avatar", "avatarUrl", "avatar_url",
+          "profile_image_url", "profile_pic_url", "avatar_hd",
+          "avatarLarger", "avatarMedium", "avatarThumb")
+ID = ("tweet_id", "post_id", "post_shortcode", "shortcode", "id",
+      "gallery_id", "media_id")
 STATS = {
     "likes"  : ("favorite_count", "likeCount", "favourites_count", "likes",
                 "like_count", "reactions", "note_count", "attitudes_count",
@@ -163,12 +168,25 @@ def describe(category, kwdict):
         if isinstance(value, dict):
             post["author"] = _first(value, NAME)
             post["handle"] = _first(value, HANDLE)
+            post["avatar"] = _first(value, AVATAR)
         elif isinstance(value, (list, tuple)):
             post["author"] = ", ".join(v for v in value if isinstance(v, str))
         elif isinstance(value, str):
             post["author"] = value
         if post.get("author"):
             break
+    if id := _first(kwdict, ID, (str, int)):
+        post["id"] = str(id)
+    for key, names in (("reply", ("reply_id", "in_reply_to_id")),
+                       ("quotes", ("quoted_id",))):
+        if id := _first(kwdict, names, (str, int)):
+            post[key] = str(id)
+    try:  # Bluesky
+        post["reply"] = kwdict["reply"]["parent"]["uri"].rpartition("/")[2]
+    except Exception:
+        pass
+    if kwdict.get("retweet_id") or kwdict.get("reblog"):
+        post["repost"] = True
     post["title"] = _first(kwdict, ("title", "gallery_title", "manga"))
     post["text"] = _first(kwdict, TEXT)
     if date := kwdict.get("date"):

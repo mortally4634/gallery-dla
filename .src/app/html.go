@@ -78,8 +78,8 @@ type htmlOptions struct {
 
 const (
 	noFile    = "data:,"
-	noSrcset  = "files/missing"
-	filesDir  = "files/"
+	noSrcset  = "Files/missing"
+	filesDir  = "Files/"
 	offlineMP = `<meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: blob: 'unsafe-inline'; script-src 'none'">`
 )
 

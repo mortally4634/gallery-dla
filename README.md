@@ -39,17 +39,33 @@ browser's cookies.
 ## What a save contains
 
 ```
-archive/bsky.app/profile_bsky.app/2026-12-31_22-27-23/
+Archive/bsky.app/profile_bsky.app/2026-12-31_22-27-23/
   index.html     opens offline, with images and styling
   page.html      the page exactly as the site sent it
-  files/         what the page shows
-  media/         full-size media
-  posts.json     everything the site said about each post
+  Files/         what the page shows, and profile pictures
+  Media/         full-size media
+  Posts/         one .json per post with everything the site said about it
+  Metadata/      one .json per media file (--metadata off to leave out)
   details.json   link, time, title, author, and a checksum for every file
 ```
 
+A folder is only there if something is in it. `Archive/index.html` lists all
+saves; `open all` at the prompt opens it. Saves from before version 1.2 stay
+as they are, and an existing `archive/` folder is still used.
+
 Saving a link again adds a new dated folder. Files that did not change are
-stored only once.
+stored only once. Posts are compared with your earlier saves of that link, and
+you are told how many are new, edited or gone. Gone posts are only reported if
+both saves ran to the end with the same feed options and no limits.
+
+How posts are shown:
+
+| Option | Default | |
+| --- | --- | --- |
+| `--theme` | auto | `dark`, `light`, or `auto` to follow your system |
+| `--order` | site | `newest` or `oldest` first, or the site's own order |
+| `--per-page N` | 500 | split long feeds into pages, 0 for never |
+| `--export` | off | also write `posts.txt`, `posts.csv` or `all` |
 
 ## Sites
 
@@ -88,7 +104,7 @@ A link to a single post always saves that post and what it quotes. With
 `--stop-after`, a save holds only the new posts and the last few known ones, so
 use it once you have a full save. Posts without media do not count towards N.
 
-Files from X are named `POST-ID_FILE-NAME` and sit directly in `media/`.
+Files from X are named `POST-ID_FILE-NAME` and sit directly in `Media/`.
 
 ## Options
 

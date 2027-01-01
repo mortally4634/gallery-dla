@@ -115,7 +115,7 @@ func (a *app) loadSettings() values {
 		a.ui.warn("your saved options could not be read: %v", err)
 	}
 	for key, val := range saved {
-		if key == "folder" && !filepath.IsAbs(expandHome(val)) {
+		if key == "folder" && val != "" && !filepath.IsAbs(expandHome(val)) {
 			val = filepath.Join(a.home, val) // saved by version 1.0
 		}
 		v.set(key, val) // ignores options that no longer exist
@@ -203,6 +203,14 @@ func (a *app) prompt() int {
 			a.prepare()
 			continue
 		case "open":
+			if rest == "all" {
+				if index, err := writeIndex(a.folder(v)); err != nil {
+					u.fail("%v", err)
+				} else {
+					a.openFile(index)
+				}
+				continue
+			}
 			if last == "" {
 				if saves := findSaves(a.folder(v)); len(saves) > 0 {
 					last = saves[0]
@@ -256,6 +264,7 @@ const promptHelp = `  LINK [LINK...]     save pages; options can follow, e.g. LI
   login SITE         remember a user name and password
   list [WORD]        show saves
   open               open the latest save in your browser
+  open all           open the list of all saves
   verify [FOLDER]    check saves for damaged files
   prune              free space used by deleted saves
   setup              download gallery-dl's requirements
@@ -505,6 +514,9 @@ func (a *app) command(name, arg string, v values) int {
 		return a.verify(dir)
 	case "prune":
 		n, freed := (&store{filepath.Join(dir, ".store")}).prune()
+		if fileSize(filepath.Join(dir, "index.html")) >= 0 {
+			writeIndex(dir) // without the deleted saves
+		}
 		a.ui.print(fmt.Sprintf("  removed %d files, freed %s", n, formatBytes(freed)))
 	case "list":
 		shown := 0
@@ -544,6 +556,10 @@ func (a *app) open(save string) {
 	if d.Open != "" && filepath.IsLocal(filepath.FromSlash(d.Open)) {
 		target = filepath.Join(save, filepath.FromSlash(d.Open))
 	}
+	a.openFile(target)
+}
+
+func (a *app) openFile(target string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

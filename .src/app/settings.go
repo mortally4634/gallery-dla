@@ -30,11 +30,16 @@ var (
 
 var settings = []setting{
 	{"Saving", "mode", "full", "full page media", nil, "full: page and media, page: page only, media: media only", ""},
-	{"Saving", "folder", "archive", "", nil, "where saves go", ""},
+	{"Saving", "folder", "Archive", "", nil, "where saves go", ""},
 	{"Saving", "scripts", "off", "off on", nil, "keep JavaScript in the offline copy", ""},
 	{"Saving", "linked", "off", "off on", nil, "also save images, videos, PDFs... the page links to", ""},
 	{"Saving", "page-max", "", "", reSize, "skip page files larger than this, e.g. 50M", ""},
 	{"Saving", "refetch", "off", "off on", nil, "download again even if saved before", ""},
+
+	{"Reading", "theme", "auto", "auto dark light", nil, "colours of the posts page, auto follows your system", ""},
+	{"Reading", "order", "site", "site newest oldest", nil, "order of posts on that page", ""},
+	{"Reading", "per-page", "500", "", reNum, "split it after this many posts, 0 for never", ""},
+	{"Reading", "export", "off", "off txt csv all", nil, "also write all posts to posts.txt or posts.csv", ""},
 
 	{"Media", "range", "", "", reRange, "which files, e.g. 1-20 or 1,5,8-", "--range"},
 	{"Media", "posts", "", "", reRange, "which posts, e.g. 1-10", "--post-range"},
@@ -50,9 +55,9 @@ var settings = []setting{
 	{"Media", "replies", "off", "off on", nil, "also save other people's replies to a post (X, Bluesky)", ""},
 	{"Media", "video", "auto", "auto on off", nil, "yt-dlp: auto for known video sites, on for any site", ""},
 	{"Media", "ugoira", "off", "off webm mp4 gif", nil, "convert Pixiv animations (needs ffmpeg)", ""},
-	{"Media", "metadata", "off", "off on", nil, "write a .json next to every file", ""},
-	{"Media", "info", "off", "off on", nil, "write gallery info to info.json", ""},
-	{"Media", "tag-files", "off", "off on", nil, "write tags to .txt files", ""},
+	{"Media", "metadata", "on", "on off", nil, "write a .json for every media file to Metadata/", ""},
+	{"Media", "info", "off", "off on", nil, "write gallery info to Metadata/", ""},
+	{"Media", "tag-files", "off", "off on", nil, "write tags to .txt files in Metadata/", ""},
 	{"Media", "pack", "off", "off zip cbz", nil, "pack media into an archive file", ""},
 
 	{"Feeds", "text-posts", "on", "on off", nil, "keep posts without media (X, Bluesky, Mastodon)", ""},
@@ -229,7 +234,7 @@ func (v values) engineArgs() []string {
 		args = append(args, "--filter="+strings.Join(filters, " and "))
 	}
 	for key, arg := range map[string]string{
-		"metadata": "--write-metadata", "info": "--write-info-json", "tag-files": "--write-tags",
+		"info": "--write-info-json", "tag-files": "--write-tags",
 	} {
 		if v.on(key) {
 			args = append(args, arg)

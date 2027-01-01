@@ -1,6 +1,7 @@
 /.claude/
 /.credentials/
 /archive/
+/Archive/
 /.src/app/dist/engine.tar.gz
 __pycache__/
 /releases/

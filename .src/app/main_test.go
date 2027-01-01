@@ -63,9 +63,9 @@ func TestRewriteHTML(t *testing.T) {
 <img src=broken.png><a href="p2">n</a><a href="#top">t</a><a href="javascript:x()">j</a>
 <div style="background:url('bg.png')"></div><iframe src="//video.test/1"></iframe></body></html>`, htmlOptions{})
 	for _, want := range []string{
-		`href="files/site.test_other_s.css"`, `src="files/site.test_other_a.png_x=1_y=2"`,
-		`srcset="files/site.test_other_b.png 1x, files/site.test_other_c.png 2x"`,
-		`src="files/site.test_other_real.jpg"`, `src="data:,"`, `href="https://site.test/other/p2"`,
+		`href="Files/site.test_other_s.css"`, `src="Files/site.test_other_a.png_x=1_y=2"`,
+		`srcset="Files/site.test_other_b.png 1x, Files/site.test_other_c.png 2x"`,
+		`src="Files/site.test_other_real.jpg"`, `src="data:,"`, `href="https://site.test/other/p2"`,
 		`href="#top"`, `bg.png`, `src="about:blank"`, `script-src 'none'`,
 	} {
 		if !strings.Contains(out, want) {
@@ -90,7 +90,7 @@ func TestRewriteHTMLOddities(t *testing.T) {
 		rewriteForTest(t, page, htmlOptions{})
 	}
 	out, _ := rewriteForTest(t, `<script src=a.js></script><a href=pic.JPG>x</a>`, htmlOptions{scripts: true, linked: true})
-	if !strings.Contains(out, `src="files/site.test_dir_a.js"`) || !strings.Contains(out, `href="files/site.test_dir_pic.JPG"`) {
+	if !strings.Contains(out, `src="Files/site.test_dir_a.js"`) || !strings.Contains(out, `href="Files/site.test_dir_pic.JPG"`) {
 		t.Error(out)
 	}
 }
@@ -439,7 +439,7 @@ func TestSave(t *testing.T) {
 			t.Fatalf("save %d: exit %d", i, code)
 		}
 	}
-	saves := findSaves(filepath.Join(a.home, "archive"))
+	saves := findSaves(filepath.Join(a.home, "Archive"))
 	if len(saves) != 2 {
 		t.Fatalf("%d saves", len(saves))
 	}
@@ -452,10 +452,10 @@ func TestSave(t *testing.T) {
 		b, _ := json.MarshalIndent(d, "", " ")
 		t.Errorf("%s", b)
 	}
-	if a.verify(filepath.Join(a.home, "archive")) != exitOK {
+	if a.verify(filepath.Join(a.home, "Archive")) != exitOK {
 		t.Error("verify")
 	}
-	filepath.WalkDir(filepath.Join(a.home, "archive"), func(p string, e fs.DirEntry, err error) error {
+	filepath.WalkDir(filepath.Join(a.home, "Archive"), func(p string, e fs.DirEntry, err error) error {
 		if err == nil && e.Type().IsRegular() {
 			if b, _ := os.ReadFile(p); strings.Contains(string(b), secret) {
 				t.Errorf("login data in %s", p)
@@ -468,7 +468,7 @@ func TestSave(t *testing.T) {
 	}
 	os.Chmod(filepath.Join(saves[0], "index.html"), 0o644)
 	os.WriteFile(filepath.Join(saves[0], "index.html"), []byte("x"), 0o644)
-	if a.verify(filepath.Join(a.home, "archive")) == exitOK {
+	if a.verify(filepath.Join(a.home, "Archive")) == exitOK {
 		t.Error("damage not noticed")
 	}
 }
@@ -493,7 +493,7 @@ func TestSaveFailures(t *testing.T) {
 			t.Errorf("%s: exit %d", p, code)
 		}
 	}
-	if left := findSaves(filepath.Join(a.home, "archive")); len(left) != 0 {
+	if left := findSaves(filepath.Join(a.home, "Archive")); len(left) != 0 {
 		t.Errorf("failed saves left behind: %v", left)
 	}
 	if code := a.save(context.Background(), srv.URL+"/doc.pdf", v, nil); code != exitOK {
@@ -541,10 +541,10 @@ class FixtureExtractor(Extractor):
 			t.Fatalf("exit %d", code)
 		}
 	}
-	saves := findSaves(filepath.Join(a.home, "archive"))
+	saves := findSaves(filepath.Join(a.home, "Archive"))
 	for n := 0; n < 30; n++ {
 		name := fmt.Sprintf("%02d.jpg", n)
-		p0, p1 := filepath.Join(saves[0], "media", "fixture", name), filepath.Join(saves[1], "media", "fixture", name)
+		p0, p1 := filepath.Join(saves[0], "Media", "fixture", name), filepath.Join(saves[1], "Media", "fixture", name)
 		b, err := os.ReadFile(p0)
 		if err != nil || string(b) != fmt.Sprintf("\xff\xd8\xff/%d.jpg", n) {
 			t.Errorf("%s: %q %v", name, b, err)
@@ -598,7 +598,7 @@ func TestEngineArgs(t *testing.T) {
 func TestFolderSetting(t *testing.T) {
 	t.Chdir(t.TempDir())
 	wd, _ := os.Getwd()
-	for in, want := range map[string]string{"saves": filepath.Join(wd, "saves"), "~/x": "~/x", "archive": "archive"} {
+	for in, want := range map[string]string{"saves": filepath.Join(wd, "saves"), "~/x": "~/x", "Archive": "Archive"} {
 		v := values{}
 		v.set("folder", in)
 		if got := v.get("folder"); got != want {
@@ -681,14 +681,14 @@ func TestStalledDownload(t *testing.T) {
 	if time.Since(start) > 10*time.Second {
 		t.Error("took", time.Since(start))
 	}
-	save := findSaves(filepath.Join(a.home, "archive"))[0]
+	save := findSaves(filepath.Join(a.home, "Archive"))[0]
 	var d details
 	readJSON(filepath.Join(save, "details.json"), &d)
 	if d.Title != "whole" || len(d.Failed) != 1 || !strings.Contains(d.Failed[0].Error, "stopped sending") {
 		t.Errorf("%+v", d)
 	}
 	for _, f := range d.Files {
-		if strings.HasPrefix(f.Path, "files/slow") && f.Size != 6 {
+		if strings.HasPrefix(f.Path, "Files/slow") && f.Size != 6 {
 			t.Errorf("%+v", f)
 		}
 	}
@@ -774,10 +774,9 @@ class FixtureExtractor(Extractor):
 		if code := a.save(context.Background(), srv.URL+"/feed", v, append([]string{"-X", mods, "-o", "newest=" + newest}, extra...)); code != exitOK {
 			t.Fatalf("exit %d", code)
 		}
-		save := findSaves(filepath.Join(a.home, "archive"))[0]
-		var all []any
-		readJSON(filepath.Join(save, "posts.json"), &all)
-		got, _ := os.ReadDir(filepath.Join(save, "media"))
+		save := findSaves(filepath.Join(a.home, "Archive"))[0]
+		all, _ := os.ReadDir(filepath.Join(save, "Posts"))
+		got, _ := os.ReadDir(filepath.Join(save, "Media"))
 		return len(all), len(got)
 	}
 	if p, f := run(values{}, "6"); p != 6 || f != 5 {
@@ -870,5 +869,236 @@ func TestCtrlDIsReadOnce(t *testing.T) {
 	}
 	if tm.History.Len() != 2 || tm.History.At(1) != "one" {
 		t.Error("history lost")
+	}
+}
+
+// Two saves of a feed in which one post was edited, one deleted and one
+// added, with everything a save should contain.
+func TestSaveLayoutAndChanges(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/feed":
+			http.NotFound(w, r)
+		case strings.HasSuffix(r.URL.Path, ".jpg"):
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Write([]byte("\xff\xd8\xff" + r.URL.Path))
+		default:
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("\x89PNG avatar"))
+		}
+	}))
+	defer srv.Close()
+	a := testApp(t)
+	mods := t.TempDir()
+	state := filepath.Join(mods, "state.json")
+	os.WriteFile(filepath.Join(mods, "fixture.py"), []byte(`
+import json
+from gallery_dl.extractor.common import Extractor, Message
+class FixtureExtractor(Extractor):
+    category = "fixture"
+    subcategory = "feed"
+    directory_fmt = ("sub",)
+    filename_fmt = "{id}.{extension}"
+    archive_fmt = "{id}"
+    pattern = r"(https?://127\.0\.0\.1:\d+)/feed"
+    example = "http://127.0.0.1:1/feed"
+    def items(self):
+        root = self.groups[0]
+        for id, text, media in json.load(open(self.config("state"))):
+            data = {"id": id, "content": text, "extension": "jpg", "_private": "no",
+                    "author": {"name": "someone", "avatar": root + "/avatar"}, "reply_id": 1 if id == 2 else 0}
+            yield Message.Directory, "", data
+            if media:
+                yield Message.Url, f"{root}/{id}.jpg", data
+`), 0o644)
+	// options typed by the user would turn off looking for deleted posts
+	t.Setenv("XDG_CONFIG_HOME", a.home)
+	config := filepath.Join(a.home, "gallery-dl", "config.json")
+	writeFile(config, []byte(fmt.Sprintf(`{"extractor": {"module-sources": [%q, null], "state": %q}}`, mods, state)), 0o644)
+	save := func(posts string, v values) string {
+		t.Helper()
+		os.WriteFile(state, []byte(posts), 0o644)
+		v["browser"] = "none"
+		if code := a.save(context.Background(), srv.URL+"/feed", v, nil); code != exitOK {
+			t.Fatalf("exit %d", code)
+		}
+		return findSaves(filepath.Join(a.home, "Archive"))[0]
+	}
+	tree := func(dir string) string {
+		var out []string
+		filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+			if rel, _ := filepath.Rel(dir, p); !e.IsDir() && !strings.HasPrefix(rel, "Files") {
+				out = append(out, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		return strings.Join(out, " ")
+	}
+	first := save(`[[1, "one", true], [2, "two", false], [3, "three", true]]`, values{"export": "all"})
+	want := "Media/sub/1.jpg Media/sub/3.jpg Metadata/sub/1.jpg.json Metadata/sub/3.jpg.json " +
+		"Posts/1.json Posts/2.json Posts/3.json details.json index.html posts.csv posts.txt"
+	if got := tree(first); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	page, _ := os.ReadFile(filepath.Join(first, "index.html"))
+	if !strings.Contains(string(page), `Reply to <a href="index.html#p1">`) || strings.Count(string(page), `class="avatar" src="Files/avatar-`) != 3 {
+		t.Errorf("%s", page)
+	}
+	if b, _ := os.ReadFile(filepath.Join(first, "Metadata", "sub", "1.jpg.json")); !strings.Contains(string(b), `"content": "one"`) || strings.Contains(string(b), "_private") {
+		t.Errorf("metadata: %s", b)
+	}
+
+	second := save(`[[4, "four", true], [1, "one!", true], [2, "two", false]]`, values{"per-page": "2"})
+	want = "Media/sub/1.jpg Media/sub/4.jpg Metadata/sub/1.jpg.json Metadata/sub/4.jpg.json " +
+		"Posts/1.json Posts/2.json Posts/4.json details.json index-2.html index.html"
+	if got := tree(second); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	var d details
+	readJSON(filepath.Join(second, "details.json"), &d)
+	if d.Changes == nil || fmt.Sprint(d.Changes.New, d.Changes.Edited, d.Changes.Gone) != "[4] [1] [3]" {
+		t.Errorf("%+v", d.Changes)
+	}
+	if a.verify(filepath.Join(a.home, "Archive")) != exitOK {
+		t.Error("verify")
+	}
+	index, err := os.ReadFile(filepath.Join(a.home, "Archive", "index.html"))
+	if err != nil || strings.Count(string(index), "<li>") != 2 || !strings.Contains(string(index), "1 new, 1 edited, 1 gone") {
+		t.Errorf("index: %v %s", err, index)
+	}
+	if len(findSaves(filepath.Join(a.home, "Archive"))) != 2 {
+		t.Error("the index counts as a save")
+	}
+}
+
+// Posts only count as gone if both saves were meant to have all of them.
+func TestGonePosts(t *testing.T) {
+	root := t.TempDir()
+	put := func(stamp string, d details) string {
+		dir := filepath.Join(root, stamp)
+		writeJSON(filepath.Join(dir, "details.json"), d, 0o644)
+		return dir
+	}
+	all := contentOptions(values{}, nil)
+	refs := func(ids ...string) (out []postRef) {
+		for _, id := range ids {
+			out = append(out, postRef{id, "x"})
+		}
+		return
+	}
+	put("2026-01-01_00-00-00", details{Complete: true, Content: all, Posts: refs("1", "2", "3"), SavedAt: "2026-01-01T00:00:00Z"})
+	now := details{Complete: true, Content: all, Posts: refs("2", "4")}
+	dir := put("2026-01-02_00-00-00", now)
+	if c := compareSaves(dir, &now); c == nil || c.String() != "1 new, 2 gone since 2026-01-01 00:00" {
+		t.Errorf("%+v", c)
+	}
+	for name, change := range map[string]func(d *details){
+		"incomplete": func(d *details) { d.Complete = false }, "limited": func(d *details) { d.Content = contentOptions(values{"posts": "1-5"}, nil) },
+		"other options": func(d *details) { d.Content = contentOptions(values{"reposts": "on"}, nil) }, "logged in": func(d *details) { d.Cookies = true },
+	} {
+		d := now
+		change(&d)
+		if c := compareSaves(dir, &d); len(c.Gone) != 0 || len(c.New) != 1 {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	if contentOptions(values{}, []string{"-o", "x=y"}) != nil {
+		t.Error("extra options")
+	}
+}
+
+func TestPostsPages(t *testing.T) {
+	dir := t.TempDir()
+	posts := []*post{
+		{ID: "b", Author: "A & B", Text: "=SUM(1)", Date: "2026-01-02", data: json.RawMessage(`1`)},
+		{ID: "a/../x", Text: "<script>", Date: "2026-01-03", data: json.RawMessage(`2`)},
+		{ID: "B", Date: "2026-01-01", Reply: "b", data: json.RawMessage(`3`)},
+		{data: json.RawMessage(`4`)},
+	}
+	made, err := writePosts(dir, "index.html", &details{URL: "javascript:x"}, posts, view{theme: "dark", order: "newest", perPage: 2, export: "csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(made, " "); got != "Posts/b.json Posts/a_.._x.json Posts/B-2.json Posts/0004.json index.html index-2.html posts.csv" {
+		t.Error(got)
+	}
+	one, _ := os.ReadFile(filepath.Join(dir, "index.html"))
+	two, _ := os.ReadFile(filepath.Join(dir, "index-2.html"))
+	if strings.Contains(string(one), "<script") || strings.Contains(string(one), `href="javascript`) || !strings.Contains(string(one), "color-scheme: dark;") ||
+		strings.Index(string(one), `id="pa_.._x"`) > strings.Index(string(one), `id="pb"`) || !strings.Contains(string(one), `href="index-2.html">Next`) {
+		t.Errorf("%s", one)
+	}
+	if !strings.Contains(string(two), `href="index.html#pb"`) || !strings.Contains(string(two), "Page 2 of 2") {
+		t.Errorf("%s", two)
+	}
+	if table, _ := os.ReadFile(filepath.Join(dir, "posts.csv")); !strings.Contains(string(table), ",'=SUM(1),") {
+		t.Errorf("%s", table)
+	}
+}
+
+func TestSidecars(t *testing.T) {
+	dir := t.TempDir()
+	media, meta := filepath.Join(dir, mediaDir), filepath.Join(dir, metaDir)
+	for _, p := range []string{"a/info.json", "a/1.jpg.txt", "b/real.txt", "b/1.srt"} {
+		writeFile(filepath.Join(media, p), nil, 0o644)
+	}
+	os.MkdirAll(filepath.Join(media, "empty", "er"), 0o755)
+	moveSidecars(media, meta, map[string]*event{filepath.Join(media, "b", "real.txt"): {}})
+	for p, want := range map[string]bool{"Metadata/a/info.json": true, "Metadata/a/1.jpg.txt": true, "Media/b/real.txt": true,
+		"Media/b/1.srt": true, "Media/a": false, "Media/empty": false} {
+		if _, err := os.Stat(filepath.Join(dir, p)); (err == nil) != want {
+			t.Error(p)
+		}
+	}
+}
+
+func TestIndexLeavesOtherPagesAlone(t *testing.T) {
+	root := t.TempDir()
+	mine := filepath.Join(root, "index.html")
+	os.WriteFile(mine, []byte("my own page"), 0o644)
+	if _, err := writeIndex(root); err == nil {
+		t.Error("no error")
+	}
+	if b, _ := os.ReadFile(mine); string(b) != "my own page" {
+		t.Error("overwritten")
+	}
+	os.Remove(mine)
+	for i := 0; i < 2; i++ {
+		if _, err := writeIndex(root); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestOldArchiveFolderIsKept(t *testing.T) {
+	a := testApp(t)
+	if got := a.folder(values{}); got != filepath.Join(a.home, "Archive") {
+		t.Error(got)
+	}
+	os.Mkdir(filepath.Join(a.home, "archive"), 0o755)
+	if fi, err := os.Stat(filepath.Join(a.home, "Archive")); err == nil && fi.IsDir() {
+		t.Skip("names are not case sensitive here")
+	}
+	if got := a.folder(values{}); got != filepath.Join(a.home, "archive") {
+		t.Error(got)
+	}
+}
+
+// Two versions of this program can run at the same time.
+func TestRemoveOldKeepsWhatIsInUse(t *testing.T) {
+	in := &installer{dir: t.TempDir()}
+	long := time.Now().Add(-30 * 24 * time.Hour)
+	for _, id := range []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"} {
+		dir := filepath.Join(in.dir, "gallery-dl-"+id)
+		os.Mkdir(dir, 0o755)
+		os.Chtimes(dir, long, long)
+	}
+	if !inUse(filepath.Join(in.dir, "gallery-dl-aaaaaaaaaaaa")) || inUse(filepath.Join(in.dir, "nothing")) {
+		t.Error("inUse")
+	}
+	in.removeOld("gallery-dl", filepath.Join(in.dir, "gallery-dl-cccccccccccc"))
+	left, _ := filepath.Glob(filepath.Join(in.dir, "*"))
+	if len(left) != 2 || !strings.HasSuffix(left[0], "aaaa") || !strings.HasSuffix(left[1], "cccc") {
+		t.Error(left)
 	}
 }

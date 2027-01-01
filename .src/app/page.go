@@ -231,7 +231,9 @@ func (p *pageSaver) download(r *resource) {
 func (p *pageSaver) downloadOnce(r *resource) {
 	h := p.headers("*/*")
 	u, _ := url.Parse(r.url)
-	if sameOrigin(u, p.final) {
+	if p.final == nil {
+		// not shown on a page
+	} else if sameOrigin(u, p.final) {
 		ref := *p.final
 		ref.Fragment, ref.User = "", nil
 		h.Set("Referer", ref.String())
@@ -272,7 +274,7 @@ func (p *pageSaver) downloadOnce(r *resource) {
 func (p *pageSaver) reuse(r *resource, e *urlEntry) bool {
 	u, _ := url.Parse(r.url)
 	name := localName(u, extension(u, e.Type))
-	dest := filepath.Join(p.dir, "files", name)
+	dest := filepath.Join(p.dir, filesDir, name)
 	if os.MkdirAll(filepath.Dir(dest), 0o755) != nil || !p.store.link(e.SHA256, dest, -1) {
 		return false
 	}
@@ -320,7 +322,7 @@ func (p *pageSaver) receive(r *resource, resp *http.Response, limit int64) {
 		return
 	}
 
-	dir := filepath.Join(p.dir, "files")
+	dir := filepath.Join(p.dir, filesDir)
 	if r.err = os.MkdirAll(dir, 0o755); r.err != nil {
 		return
 	}
@@ -372,7 +374,7 @@ func (p *pageSaver) receive(r *resource, resp *http.Response, limit int64) {
 }
 
 func (p *pageSaver) writeCSS(r *resource) error {
-	dest := filepath.Join(p.dir, "files", r.name)
+	dest := filepath.Join(p.dir, filesDir, r.name)
 	if err := writeFile(dest, p.css.resolve(r.css), 0o644); err != nil {
 		return err
 	}
@@ -380,6 +382,24 @@ func (p *pageSaver) writeCSS(r *resource) error {
 	r.sha, r.size, r.reused, err = p.store.ingest(dest)
 	r.css = ""
 	return err
+}
+
+// avatars downloads the pictures of the posts' authors. Missing ones do not
+// matter.
+func (p *pageSaver) avatars(posts map[int]*post) {
+	p.refs = newRefs() // refuses web pages sent instead of a picture
+	got := map[string]*resource{}
+	for _, o := range posts {
+		if got[o.Avatar] == nil && safeLink(o.Avatar) != "" && len(got) < 300 {
+			got[o.Avatar] = p.fetch(o.Avatar, false)
+		}
+	}
+	p.wg.Wait()
+	for _, o := range posts {
+		if r := got[o.Avatar]; r != nil && r.err == nil && r.name != "" {
+			o.avatar = filesDir + r.name
+		}
+	}
 }
 
 type counter struct{ n *atomic.Int64 }

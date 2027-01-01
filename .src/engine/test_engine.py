@@ -132,6 +132,26 @@ class TestNames(unittest.TestCase):
                       TwitterAvatarExtractor.filename_fmt)
 
 
+class TestDescribe(unittest.TestCase):
+
+    def test_twitter(self):
+        post = gdla_sites.describe("twitter", {
+            "tweet_id": 5, "reply_id": 4, "quoted_id": 0, "retweet_id": 0,
+            "content": "hi", "author": {
+                "name": "me", "nick": "Me", "profile_image": "https://a/b"}})
+        self.assertEqual(
+            (post["id"], post["reply"], post["avatar"], post["link"]),
+            ("5", "4", "https://a/b", "https://x.com/me/status/5"))
+        self.assertNotIn("quotes", post)
+        self.assertNotIn("repost", post)
+
+    def test_bluesky_reply(self):
+        post = gdla_sites.describe("bluesky", {
+            "post_id": "abc", "text": "hi", "author": {"handle": "a.b"},
+            "reply": {"parent": {"uri": "at://did/app.bsky.feed.post/xyz"}}})
+        self.assertEqual((post["id"], post["reply"]), ("abc", "xyz"))
+
+
 class TestCookies(unittest.TestCase):
 
     @unittest.skipIf(sys.platform in ("win32", "darwin"), "Linux only")

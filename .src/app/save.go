@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 type app struct {
 	home  string
@@ -50,15 +50,19 @@ type details struct {
 	Mode     string `json:"mode"`
 	Open     string `json:"open,omitempty"`
 	pageInfo
-	HTTPStatus  int        `json:"http_status,omitempty"`
-	ContentType string     `json:"content_type,omitempty"`
-	Gallery     string     `json:"gallery,omitempty"`
-	Tor         bool       `json:"via_tor"`
-	Cookies     bool       `json:"used_browser_cookies"`
-	Program     string     `json:"saved_with"`
-	Files       []fileInfo `json:"files"`
-	Failed      []failInfo `json:"failed,omitempty"`
-	Embeds      []string   `json:"embeds_not_saved,omitempty"`
+	HTTPStatus  int    `json:"http_status,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	Gallery     string `json:"gallery,omitempty"`
+	Tor         bool   `json:"via_tor"`
+	Cookies     bool   `json:"used_browser_cookies"`
+	Program     string `json:"saved_with"`
+	// which posts this save was meant to have, unless it was cut short
+	Content map[string]string `json:"content,omitempty"`
+	Changes *changes          `json:"changes,omitempty"`
+	Files   []fileInfo        `json:"files"`
+	Posts   []postRef         `json:"posts,omitempty"`
+	Failed  []failInfo        `json:"failed,omitempty"`
+	Embeds  []string          `json:"embeds_not_saved,omitempty"`
 }
 
 type fileInfo struct {
@@ -271,6 +275,9 @@ func saveDir(root string, u *url.URL, now time.Time) (string, error) {
 
 func (a *app) folder(v values) string {
 	f := expandHome(v.get("folder"))
+	if v["folder"] == "" && fileSize(filepath.Join(a.home, f)) < 0 && fileSize(filepath.Join(a.home, "archive")) >= 0 {
+		f = "archive" // from before version 1.2
+	}
 	if !filepath.IsAbs(f) {
 		f = filepath.Join(a.home, f)
 	}
@@ -422,31 +429,28 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 		Tor: useTor, Cookies: len(own) > 0, Program: "gallery-dla " + version,
 	}
 
-	var wg sync.WaitGroup
-	var page *pageResult
-	var pageErr error
-	if mode != "media" {
-		opts := netOptions{
-			tor: torAddr, proxy: v.get("proxy"), timeout: time.Duration(max(v.num("timeout"), 1)) * time.Second,
-			insecure: v.get("check-cert") == "off", threads: v.num("threads"),
-		}
-		if ip := v.get("ip"); ip != "auto" {
-			opts.family = ip
-		}
-		if useTor {
-			opts.timeout *= 3
-		}
-		transport, err := newTransport(opts)
-		if err != nil {
-			a.ui.fail("%v", err)
-			os.Remove(dir)
-			return exitFailed
-		}
-		agent := v.get("agent")
-		if agent == "" || agent == "auto" {
-			agent = defaultUA
-		}
-		ps = &pageSaver{
+	opts := netOptions{
+		tor: torAddr, proxy: v.get("proxy"), timeout: time.Duration(max(v.num("timeout"), 1)) * time.Second,
+		insecure: v.get("check-cert") == "off", threads: v.num("threads"),
+	}
+	if ip := v.get("ip"); ip != "auto" {
+		opts.family = ip
+	}
+	if useTor {
+		opts.timeout *= 3
+	}
+	transport, err := newTransport(opts)
+	if err != nil {
+		a.ui.fail("%v", err)
+		os.Remove(dir)
+		return exitFailed
+	}
+	agent := v.get("agent")
+	if agent == "" || agent == "auto" {
+		agent = defaultUA
+	}
+	newSaver := func() *pageSaver {
+		return &pageSaver{
 			ctx: ctx, client: &http.Client{Transport: transport, Jar: newJar(own)}, store: st, dir: dir,
 			opts: pageOptions{
 				htmlOptions: htmlOptions{scripts: v.on("scripts"), linked: v.on("linked")},
@@ -455,6 +459,13 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 			},
 			known: map[string]*resource{}, slots: make(chan struct{}, v.num("threads")),
 		}
+	}
+
+	var wg sync.WaitGroup
+	var page *pageResult
+	var pageErr error
+	if mode != "media" {
+		ps = newSaver()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -482,10 +493,13 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 			threads = min(threads, 4)
 		}
 		job := &mediaJob{
-			URL: u.String(), Dir: filepath.Join(dir, "media"), Args: append(append([]string{}, v.engineArgs()...), extra...),
+			URL: u.String(), Dir: filepath.Join(dir, mediaDir), Args: append(append([]string{}, v.engineArgs()...), extra...),
 			Threads: threads, Replies: v.on("replies"), JS: jsRuntime(), Store: st.dir, Refetch: v.on("refetch"),
 			Tor: useTor, Login: account, Cache: filepath.Join(a.vault.dir, "cache.sqlite3"),
 			Feed: map[string]string{}, StopAfter: v.num("stop-after"),
+		}
+		if v.on("metadata") {
+			job.Metadata = filepath.Join(dir, metaDir)
 		}
 		for _, key := range []string{"text-posts", "reposts", "own-replies", "quoted"} {
 			job.Feed[key] = v.get(key)
@@ -543,7 +557,20 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 	if v.get("text-posts") == "off" {
 		m.dropTextPosts()
 	}
-	code := a.finish(d, dir, st, ps, page, pageErr, m, interrupted, rule.shell)
+	var av *pageSaver
+	if len(m.posts) > 0 && !interrupted {
+		av = newSaver()
+		av.opts.retries = 0
+		av.avatars(m.posts)
+	}
+	if m.stopped == 0 {
+		d.Content = contentOptions(v, extra)
+	}
+	code := a.finish(d, dir, st, ps, av, page, pageErr, m, interrupted, rule.shell, v.view())
+	if code != exitFailed {
+		// a folder with an index.html of its own keeps it
+		writeIndex(a.folder(v))
+	}
 	halt()
 	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell, time.Since(start), v)
 	return code
@@ -633,8 +660,8 @@ func (m *media) dropTextPosts() {
 }
 
 // finish records and deduplicates everything that was downloaded.
-func (a *app) finish(d *details, dir string, st *store, ps *pageSaver, page *pageResult,
-	pageErr error, m *media, interrupted, shell bool) int {
+func (a *app) finish(d *details, dir string, st *store, ps, av *pageSaver, page *pageResult,
+	pageErr error, m *media, interrupted, shell bool, look view) int {
 
 	if page != nil {
 		d.FinalURL, d.HTTPStatus, d.ContentType = page.final, page.status, page.ctype
@@ -655,13 +682,26 @@ func (a *app) finish(d *details, dir string, st *store, ps *pageSaver, page *pag
 			if r.err != nil {
 				d.Failed = append(d.Failed, failInfo{cleanURL(r.url), explain(r.err)})
 			} else if r.name != "" {
-				d.Files = append(d.Files, fileInfo{"files/" + r.name, r.size, r.sha, cleanURL(r.url), r.ctype})
+				d.Files = append(d.Files, fileInfo{filesDir + r.name, r.size, r.sha, cleanURL(r.url), r.ctype})
+			}
+		}
+	}
+
+	if av != nil {
+		have := map[string]bool{}
+		for _, f := range d.Files {
+			have[f.Path] = true
+		}
+		for _, r := range av.order {
+			if r.err == nil && r.name != "" && !have[filesDir+r.name] {
+				d.Files = append(d.Files, fileInfo{filesDir + r.name, r.size, r.sha, cleanURL(r.url), r.ctype})
 			}
 		}
 	}
 
 	// media: everything in the folder, including files from postprocessors
-	root := filepath.Join(dir, "media")
+	root := filepath.Join(dir, mediaDir)
+	moveSidecars(root, filepath.Join(dir, metaDir), m.files)
 	var paths []string
 	filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || !e.Type().IsRegular() {
@@ -696,11 +736,13 @@ func (a *app) finish(d *details, dir string, st *store, ps *pageSaver, page *pag
 			d.Files = append(d.Files, fi)
 		}
 	}
+	for _, f := range metadataFiles(dir) {
+		d.addFile(dir, f)
+	}
 	d.Failed = append(d.Failed, m.failed...)
 	if !m.none {
 		d.Gallery = m.category
 	}
-	a.showPosts(d, dir, page, m, infos, paths, shell)
 
 	mediaFailed := m.err != nil || m.status != 0
 	// where the posts were saved, the page itself is only a bonus
@@ -710,6 +752,7 @@ func (a *app) finish(d *details, dir string, st *store, ps *pageSaver, page *pag
 		removeEmpty(filepath.Dir(dir), 2)
 		return exitFailed
 	}
+	a.showPosts(d, dir, page, m, infos, paths, shell, look)
 	if err := writeJSON(filepath.Join(dir, "details.json"), d, 0o644); err != nil {
 		a.ui.fail("could not write details.json: %v", err)
 		return exitPartial
@@ -722,7 +765,7 @@ func (a *app) finish(d *details, dir string, st *store, ps *pageSaver, page *pag
 
 // showPosts adds a readable view of a gallery's posts. It becomes the main
 // page where the site's own page has nothing to show without scripts.
-func (a *app) showPosts(d *details, dir string, page *pageResult, m *media, infos []fileInfo, paths []string, shell bool) {
+func (a *app) showPosts(d *details, dir string, page *pageResult, m *media, infos []fileInfo, paths []string, shell bool, look view) {
 	if len(m.posts) == 0 {
 		return
 	}
@@ -743,6 +786,9 @@ func (a *app) showPosts(d *details, dir string, page *pageResult, m *media, info
 			return m.files[filepath.Join(dir, filepath.FromSlash(p.files[i]))].ID < m.files[filepath.Join(dir, filepath.FromSlash(p.files[j]))].ID
 		})
 	}
+
+	d.Posts = postRefs(posts)
+	d.Changes = compareSaves(dir, d)
 
 	first := posts[0]
 	empty := page == nil || page.text < 400 && strings.HasSuffix(page.main, ".html")
@@ -773,15 +819,68 @@ func (a *app) showPosts(d *details, dir string, page *pageResult, m *media, info
 			*dst = shorten(squeeze(s), 300)
 		}
 	}
-	if err := writePosts(dir, name, d, posts); err != nil {
-		a.ui.warn("could not write the posts page: %v", err)
-		return
+	made, err := writePosts(dir, name, d, posts, look)
+	if err != nil {
+		a.ui.warn("could not write all posts: %v", err)
 	}
-	for _, name := range []string{name, "posts.json"} {
-		if sha, size, err := hashFile(filepath.Join(dir, name)); err == nil {
-			d.Files = append(d.Files, fileInfo{Path: name, Size: size, SHA256: sha})
+	for _, name := range made {
+		d.addFile(dir, name)
+	}
+}
+
+// addFile lists a file this program has made.
+func (d *details) addFile(dir, name string) {
+	if sha, size, err := hashFile(filepath.Join(dir, filepath.FromSlash(name))); err == nil {
+		d.Files = append(d.Files, fileInfo{Path: name, Size: size, SHA256: sha})
+	}
+}
+
+// moveSidecars moves the .json and .txt files that gallery-dl's own options
+// write next to the media. Files that were downloaded stay.
+func moveSidecars(media, meta string, downloaded map[string]*event) {
+	filepath.WalkDir(media, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() || downloaded[p] != nil {
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".json", ".jsonl", ".txt":
+			if rel, err := filepath.Rel(media, p); err == nil {
+				dest := filepath.Join(meta, rel)
+				if os.MkdirAll(filepath.Dir(dest), 0o755) == nil {
+					os.Rename(p, dest)
+				}
+			}
+		}
+		return nil
+	})
+	removeEmptyDirs(media)
+}
+
+// removeEmptyDirs deletes folders without any file in them, dir included.
+func removeEmptyDirs(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.IsDir() {
+			removeEmptyDirs(filepath.Join(dir, e.Name()))
 		}
 	}
+	os.Remove(dir) // fails unless it is empty
+}
+
+// metadataFiles lists the metadata folder and removes what was cut short.
+func metadataFiles(dir string) (out []string) {
+	filepath.WalkDir(filepath.Join(dir, metaDir), func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return nil
+		}
+		if strings.HasSuffix(p, ".part") {
+			os.Remove(p)
+		} else if rel, err := filepath.Rel(dir, p); err == nil {
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return
 }
 
 // feedOwner returns a post by the account that wrote most of a feed. The rest
@@ -899,7 +998,11 @@ func (a *app) report(d *details, dir string, ps *pageSaver, page *pageResult, pa
 		u.info("%s", u.dim(fmt.Sprintf("  stopped early: the last %s were already saved before", plural(int(m.stopped), "post"))))
 	}
 	if len(m.posts) > 0 && strings.HasPrefix(d.Open, "index") {
-		u.info("  posts   %d", len(m.posts))
+		line := fmt.Sprintf("  posts   %d", len(m.posts))
+		if d.Changes != nil {
+			line += ", " + strings.ToLower(d.Changes.String()[:1]) + d.Changes.String()[1:]
+		}
+		u.info("%s", line)
 	}
 	word := u.green("saved")
 	if interrupted {
