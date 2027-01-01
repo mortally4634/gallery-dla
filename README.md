@@ -133,6 +133,12 @@ well, and `./gallery-dla gallery-dl ...` runs plain gallery-dl.
 Cookies come from your default browser, which is detected by itself. Choose
 another one with `--browser firefox`, or turn this off with `--browser none`.
 
+If a site wants a login or refuses the cookies, the browser is checked for newer
+ones, `.credentials` is updated, and the link is tried once more. If there are
+none, you are told where to log in. The browser can stay open. Should it forget
+your login, for example because it clears cookies when it closes, the login kept
+in `.credentials` is used until it expires.
+
 Cookies and passwords are kept in `.credentials/` next to the program, readable
 only by you, and are never written into a save. Passwords are stored as plain
 text, so do not share that folder. A page saved while you are logged in can

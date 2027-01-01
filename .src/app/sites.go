@@ -13,21 +13,22 @@ type siteRule struct {
 	video   bool   // handled by yt-dlp
 	feed    string // settings to ask about when a feed is entered
 	single  string // part of the path that marks a single post
+	login   string // cookie that visitors only have while logged in
 	threads int    // media files at the same time, where the CDN allows it
 	page    func(u *url.URL) *url.URL
 }
 
 var siteRules = []siteRule{
-	{hosts: "x.com twitter.com", shell: true, threads: 12, single: "/status/",
+	{hosts: "x.com twitter.com", shell: true, threads: 12, single: "/status/", login: "auth_token",
 		feed: "text-posts reposts own-replies quoted stop-after wait-requests"},
-	{hosts: "instagram.com", shell: true, threads: 6},
+	{hosts: "instagram.com", shell: true, login: "sessionid", threads: 6},
 	{hosts: "bsky.app", shell: true, threads: 12, single: "/post/",
 		feed: "text-posts reposts own-replies quoted stop-after"},
-	{hosts: "tiktok.com", shell: true, threads: 4},
-	{hosts: "facebook.com", shell: true, threads: 4},
-	{hosts: "threads.com threads.net", shell: true},
+	{hosts: "tiktok.com", shell: true, login: "sessionid", threads: 4},
+	{hosts: "facebook.com", shell: true, login: "c_user", threads: 4},
+	{hosts: "threads.com threads.net", shell: true, login: "sessionid"},
 	{hosts: "pinterest.com pin.it", shell: true, threads: 12},
-	{hosts: "reddit.com redd.it", shell: true, threads: 8, page: oldReddit},
+	{hosts: "reddit.com redd.it", shell: true, login: "reddit_session", threads: 8, page: oldReddit},
 	{hosts: "tumblr.com", threads: 12},
 	{hosts: "vk.com weibo.com weibo.cn snapchat.com plurk.com", shell: true, threads: 6},
 	{hosts: "t.me telegram.me", page: telegramPreview},

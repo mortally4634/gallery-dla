@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +71,23 @@ func siteCookies(all []cookie, host string) []cookie {
 		}
 	}
 	return out
+}
+
+var errLogin = errors.New("the site asks for a login first")
+
+// loginOf returns what identifies a login among a site's own cookies. It is
+// empty if there is none. Where the login cookie is not known, any cookie
+// may be the one.
+func loginOf(own []cookie, host string) string {
+	name := findRule(host).login
+	var out []string
+	for _, c := range own {
+		if c.Value != "" && (name == "" || c.Name == name) {
+			out = append(out, c.Domain+"\t"+c.Path+"\t"+c.Name+"\t"+c.Value)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, "\n")
 }
 
 func (v vault) cookieFile(host string) string {

@@ -151,7 +151,7 @@ func (p *pageSaver) saveOnce(addr string) (*pageResult, error) {
 		return nil, errors.New("the site shows a browser check that only a real browser can pass")
 	}
 	if asked, err := url.Parse(addr); err == nil && loginPath.MatchString(p.final.Path) && !loginPath.MatchString(asked.Path) {
-		return nil, errors.New("the site asks for a login first")
+		return nil, errLogin
 	}
 	if err := os.WriteFile(filepath.Join(p.dir, "page.html"), body, 0o644); err != nil {
 		return nil, err

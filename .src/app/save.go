@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
 type app struct {
 	home  string
@@ -136,12 +136,21 @@ func (a *app) close() {
 	a.tor.stop()
 }
 
-// browserCookies reads a browser's cookies, at most once every few minutes.
-func (a *app) browserCookies(browser string) *cookieLoad {
+// browserCookies reads a browser's cookies. Unless fresh ones are wanted,
+// they can be a few minutes old.
+func (a *app) browserCookies(browser string, fresh bool) *cookieLoad {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if l := a.cookies[browser]; l != nil && time.Since(l.at) < 3*time.Minute {
-		return l
+	if l := a.cookies[browser]; l != nil {
+		loading := true
+		select {
+		case <-l.done:
+			loading = false
+		default:
+		}
+		if loading || !fresh && time.Since(l.at) < 3*time.Minute {
+			return l
+		}
 	}
 	l := &cookieLoad{done: make(chan struct{}), at: time.Now()}
 	if a.cookies == nil {
@@ -172,39 +181,120 @@ func (a *app) pickBrowser(v values) string {
 	return b
 }
 
+// cookieSource tells where the cookies of a save came from.
+type cookieSource struct {
+	browser string // empty if no browser was asked
+	file    string // given by the user
+	stored  bool   // from .credentials, because the browser had no login
+}
+
 // loadCookies returns all cookies available for a host: from a given file,
-// the browser, or else the ones remembered from last time.
-func (a *app) loadCookies(v values, host string) (all []cookie, err error) {
-	if file := v.get("cookies"); file != "" {
-		if all, err = readCookieFile(expandHome(file)); err != nil {
-			return nil, fmt.Errorf("could not read the cookies file: %w", err)
+// the browser, or else the ones remembered from last time. With renew, only
+// what the browser has right now counts.
+func (a *app) loadCookies(v values, host string, renew bool) (all []cookie, from cookieSource, err error) {
+	if from.file = v.get("cookies"); from.file != "" {
+		if all, err = readCookieFile(expandHome(from.file)); err != nil {
+			return nil, from, fmt.Errorf("could not read the cookies file: %w", err)
 		}
-	} else if browser := a.pickBrowser(v); browser != "" {
-		l := a.browserCookies(browser)
-		<-l.done
-		all = l.cookies
-		if errors.Is(l.err, errNoEngine) {
-			return a.vault.loadCookies(host), nil // already mentioned
-		}
-		if l.err != nil {
-			all = a.vault.loadCookies(host)
-			if len(all) > 0 {
-				a.ui.warn("could not read cookies from %s, using the ones in .credentials (%v)", browser, l.err)
-			} else {
-				a.ui.warn("could not read cookies from %s, continuing logged out (%v)", browser, l.err)
-			}
-			return all, nil
-		}
-	} else if v.get("browser") == "none" {
-		return nil, nil
-	} else {
-		return a.vault.loadCookies(host), nil
+		a.keepCookies(host, siteCookies(all, host))
+		return all, from, nil
 	}
-	if err := a.vault.saveCookies(host, siteCookies(all, host)); err != nil {
+	if v.get("browser") == "none" {
+		return nil, from, nil
+	}
+	kept := siteCookies(a.vault.loadCookies(host), host)
+	browser := a.pickBrowser(v)
+	if browser == "" {
+		from.stored = true
+		return kept, from, nil
+	}
+	from.browser = browser
+	l := a.browserCookies(browser, renew)
+	<-l.done
+	if l.err == nil && !renew && time.Since(l.at) > 5*time.Second && loginOf(siteCookies(l.cookies, host), host) == "" {
+		l = a.browserCookies(browser, true) // logged in since then?
+		<-l.done
+	}
+	if errors.Is(l.err, errNoEngine) {
+		from.stored = true
+		return kept, from, nil // already mentioned
+	}
+	if l.err != nil {
+		from.stored = true
+		if renew {
+			// already mentioned
+		} else if len(kept) > 0 {
+			a.ui.warn("could not read cookies from %s, using the ones in .credentials (%v)", browser, l.err)
+		} else {
+			a.ui.warn("could not read cookies from %s, continuing logged out (%v)", browser, l.err)
+		}
+		return kept, from, nil
+	}
+	own := siteCookies(l.cookies, host)
+	if loginOf(own, host) == "" && loginOf(kept, host) != "" {
+		// Browsers can be set to forget logins when they close. Keep ours.
+		if renew {
+			return l.cookies, from, nil
+		}
+		if findRule(host).login != "" {
+			a.ui.info("  %s is not logged in to %s, using the login kept in .credentials", browser, site(host))
+		}
+		from.stored = true
+		for _, c := range l.cookies {
+			if site(c.Domain) != site(host) {
+				all = append(all, c)
+			}
+		}
+		return append(all, kept...), from, nil
+	}
+	a.keepCookies(host, own)
+	return l.cookies, from, nil
+}
+
+func (a *app) keepCookies(host string, own []cookie) {
+	if err := a.vault.saveCookies(host, own); err != nil {
 		a.ui.warn("could not write to .credentials: %v", err)
 	}
-	return all, nil
 }
+
+// newerCookies looks for a better login after a site refused the one in own.
+func (a *app) newerCookies(v values, host string, own []cookie, from cookieSource, failed bool) bool {
+	if from.browser == "" {
+		return false
+	}
+	all, now, err := a.loadCookies(v, host, true)
+	if err != nil || now.stored {
+		return false
+	}
+	login := loginOf(siteCookies(all, host), host)
+	if login == "" {
+		// without the kept login there may at least be what everyone can see
+		return failed && from.stored && loginOf(own, host) != ""
+	}
+	return login != loginOf(own, host)
+}
+
+// loginHint tells what to do about a site that wants a login.
+func loginHint(host string, own []cookie, from cookieSource, account bool) string {
+	name := site(host)
+	switch {
+	case account:
+		return fmt.Sprintf("%s refused the login. If your password has changed, run: %s login %s", name, selfCommand(), name)
+	case from.file != "":
+		return fmt.Sprintf("%s does not accept the cookies in %s. Export them again while logged in.", name, from.file)
+	case from.browser == "":
+		return fmt.Sprintf("%s wants a login, but there is no browser to take cookies from. Choose one with --browser.", name)
+	case loginOf(own, host) != "" && findRule(host).login != "":
+		return fmt.Sprintf("%s refused your login, and %s has no newer cookies. Log in to %s again in %s, then save the link again. "+
+			"If you are logged in, your account may not be allowed to see this.", name, from.browser, name, from.browser)
+	}
+	return fmt.Sprintf("%s wants a login, and %s has no newer cookies for it. Log in to %s in %s, then save the link again.",
+		name, from.browser, name, from.browser)
+}
+
+// What sites and gallery-dl say when a login is missing or has expired.
+var reNeedsLogin = regexp.MustCompile(`(?i)AuthRequired|AuthenticationError|AuthorizationError|401 Unauthorized|could not authenticate|` +
+	`redirect to login|log.?in required|login_required|cookies? (?:required|needed|set\b|tokens expired)|'login' page|login session|sign in to|use --cookies`)
 
 var reScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 
@@ -304,6 +394,8 @@ type media struct {
 	posts    map[int]*post
 	logged   map[string]bool
 	none     bool
+	login    bool  // the site asked for a login
+	denied   bool  // the site answered 403, which can have other reasons
 	stopped  int64 // posts already saved before, if that ended the job
 	status   int
 	err      error
@@ -321,6 +413,12 @@ func (m *media) progress() (files int, bytes int64) {
 
 // save archives one link and returns an exit code.
 func (a *app) save(ctx context.Context, raw string, v values, extra []string) int {
+	return a.saveLink(ctx, raw, v, extra, false)
+}
+
+// saveLink does one try. The second one, with renewed set, is made if the
+// browser has newer cookies than those a site refused.
+func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string, renewed bool) int {
 	start := time.Now()
 	u, err := parseLink(raw)
 	if err != nil {
@@ -400,7 +498,7 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 	}
 
 	// cookies and logins
-	all, err := a.loadCookies(v, host)
+	all, from, err := a.loadCookies(v, host, renewed)
 	if err != nil {
 		a.ui.fail("%v", err)
 		return exitFailed
@@ -550,7 +648,7 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 		a.ui.info("  the site redirects to a .onion address, switching to Tor")
 		v = v.clone()
 		v["tor"] = "always"
-		return a.save(parent, raw, v, extra)
+		return a.saveLink(parent, raw, v, extra, renewed)
 	}
 
 	interrupted := ctx.Err() != nil
@@ -567,12 +665,45 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 		d.Content = contentOptions(v, extra)
 	}
 	code := a.finish(d, dir, st, ps, av, page, pageErr, m, interrupted, rule.shell, v.view())
+	wantsLogin := !interrupted && (m.login || m.status&16 != 0 || m.denied && rule.login != "" || errors.Is(pageErr, errLogin))
+	if code == exitOK && loginOf(own, host) != "" {
+		wantsLogin = false // it only mentioned cookies
+	}
+	if wantsLogin && !renewed && account == nil && a.newerCookies(v, host, own, from, code == exitFailed) {
+		halt()
+		if from.stored {
+			a.ui.info("  %s refused the kept login, trying again with the cookies %s has now", site(host), from.browser)
+		} else {
+			a.ui.info("  %s wants a login, and %s has newer cookies. Trying again with those.", site(host), from.browser)
+		}
+		if code == exitFailed { // it left no folder, and the next try may use the same name
+			return a.saveLink(parent, raw, v, extra, true)
+		}
+		// what was downloaded is in the store by now, so nothing is lost
+		file := filepath.Join(dir, "details.json")
+		os.Rename(file, file+".old") // the next try must not compare itself with this one
+		again := a.saveLink(parent, raw, v, extra, true)
+		if again == exitOK {
+			os.RemoveAll(dir)
+			return again
+		}
+		os.Rename(file+".old", file)
+		writeIndex(a.folder(v))
+		if again == exitFailed {
+			a.ui.info("  the first try is kept in %s", a.shortPath(dir))
+			return code
+		}
+		return again
+	}
 	if code != exitFailed {
 		// a folder with an index.html of its own keeps it
 		writeIndex(a.folder(v))
 	}
 	halt()
-	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell, time.Since(start), v)
+	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell && !wantsLogin, time.Since(start), v)
+	if wantsLogin && code != exitOK {
+		a.ui.warn("%s", loginHint(host, own, from, account != nil))
+	}
 	return code
 }
 
@@ -629,6 +760,8 @@ func (a *app) mediaEvent(m *media, ev *event, v values) {
 			return
 		}
 		m.logged[ev.Msg] = true
+		m.login = m.login || reNeedsLogin.MatchString(ev.Msg)
+		m.denied = m.denied || strings.Contains(ev.Msg, "[error] 403 Forbidden") || strings.Contains(ev.Msg, "HttpError: '403 Forbidden")
 		if v.get("output") == "verbose" || strings.Contains(ev.Msg, "[error]") ||
 			v.get("output") == "normal" && strings.Contains(ev.Msg, "[warning]") {
 			a.ui.warn("%s", shorten(ev.Msg, 220))

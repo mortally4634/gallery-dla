@@ -152,7 +152,7 @@ func (a *app) prompt() int {
 		}
 	}
 	if browser != "none" && v["cookies"] == "" {
-		a.browserCookies(browser) // ready by the time a link is typed
+		a.browserCookies(browser, false) // ready by the time a link is typed
 	}
 	u.print(u.bold("gallery-dla") + u.dim(fmt.Sprintf("  saves to %s, cookies from %s", a.shortPath(a.folder(v)), browser)))
 	u.print(u.dim("Paste one or more links. Other commands: options, login, list, open, help, quit"))

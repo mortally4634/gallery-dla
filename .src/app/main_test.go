@@ -12,10 +12,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1100,5 +1102,237 @@ func TestRemoveOldKeepsWhatIsInUse(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(in.dir, "*"))
 	if len(left) != 2 || !strings.HasSuffix(left[0], "aaaa") || !strings.HasSuffix(left[1], "cccc") {
 		t.Error(left)
+	}
+}
+
+// fakeBrowser makes a Firefox profile whose newest cookies are still in the
+// file a running browser writes first. It returns a function to change them.
+func fakeBrowser(t *testing.T, a *app) func(rows ...string) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("uses Linux paths")
+	}
+	t.Setenv("HOME", a.home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(a.home, ".config"))
+	dir := filepath.Join(a.home, ".mozilla", "firefox", "x.default")
+	os.MkdirAll(dir, 0o755)
+	return func(rows ...string) {
+		t.Helper()
+		cmd := exec.Command("python3", append([]string{"-c", `
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("CREATE TABLE IF NOT EXISTS moz_cookies (name, value, host, path, isSecure, expiry, originAttributes)")
+db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+db.execute("DELETE FROM moz_cookies")
+for row in sys.argv[2:]:
+    host, name, value = row.split("|")
+    db.execute("INSERT INTO moz_cookies VALUES (?, ?, ?, '/', 0, 9999999999, '')", (name, value, host))
+os._exit(0)  # like a browser that is still running
+`, filepath.Join(dir, "cookies.sqlite")}, rows...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		if fileSize(filepath.Join(dir, "cookies.sqlite-wal")) <= 0 {
+			t.Fatal("no -wal file")
+		}
+	}
+}
+
+// A site refuses a login, and the browser has a newer one by then.
+func TestCookiesAreRenewed(t *testing.T) {
+	a := testApp(t)
+	setCookies := fakeBrowser(t, a)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _ := r.Cookie("session")
+		if c == nil || c.Value != "good" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write([]byte("\xff\xd8\xffpicture"))
+	}))
+	defer srv.Close()
+	mods := t.TempDir()
+	tries := filepath.Join(mods, "tries")
+	os.WriteFile(filepath.Join(mods, "fixture.py"), []byte(`
+from gallery_dl import exception
+from gallery_dl.extractor.common import Extractor, Message
+class FixtureExtractor(Extractor):
+    category = "fixture"
+    subcategory = "feed"
+    directory_fmt = ()
+    filename_fmt = "{id}.{extension}"
+    archive_fmt = "{id}"
+    pattern = r"(https?://127\.0\.0\.1:\d+)/feed"
+    example = "http://127.0.0.1:1/feed"
+    def items(self):
+        with open(self.config("tries"), "a") as fp:
+            fp.write(str(self.cookies.get("session", domain="127.0.0.1")) + " ")
+        data = {"id": 1, "content": "public", "extension": "jpg", "author": {"name": "someone"}}
+        yield Message.Directory, "", data
+        if self.cookies.get("session", domain="127.0.0.1") != "good":
+            raise exception.AuthRequired("authenticated cookies", "feed")
+        yield Message.Url, self.groups[0] + "/1.jpg", data
+`), 0o644)
+	writeFile(filepath.Join(a.home, ".config", "gallery-dl", "config.json"),
+		[]byte(fmt.Sprintf(`{"extractor": {"module-sources": [%q, null], "tries": %q}}`, mods, tries)), 0o644)
+	save := func() (code int, tried string, saves []string) {
+		os.Remove(tries)
+		code = a.save(context.Background(), srv.URL+"/feed", values{"browser": "firefox", "mode": "media"}, nil)
+		b, _ := os.ReadFile(tries)
+		return code, strings.TrimSpace(string(b)), findSaves(filepath.Join(a.home, "Archive"))
+	}
+
+	// nothing newer: one try, and what is public is kept
+	setCookies("127.0.0.1|session|old", "other.test|session|private")
+	if code, tried, saves := save(); code != exitPartial || tried != "old" || len(saves) != 1 {
+		t.Errorf("%d %q %v", code, tried, saves)
+	}
+
+	setCookies("127.0.0.1|session|good", "other.test|session|private")
+	code, tried, saves := save()
+	if code != exitOK || tried != "old good" || len(saves) != 2 {
+		t.Errorf("%d %q %v", code, tried, saves)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(saves[0]))
+	if len(entries) != 2 {
+		t.Errorf("the first try was not cleaned up: %v", entries)
+	}
+	if got := a.vault.loadCookies("127.0.0.1"); len(got) != 1 || got[0].Value != "good" {
+		t.Errorf("stored: %v", got)
+	}
+	var d details
+	readJSON(filepath.Join(saves[0], "details.json"), &d)
+	if d.Changes == nil || len(d.Changes.New)+len(d.Changes.Edited) != 0 || !d.Cookies {
+		t.Errorf("%+v", d)
+	}
+	filepath.WalkDir(filepath.Join(a.home, "Archive"), func(p string, e fs.DirEntry, err error) error {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "private") {
+			t.Errorf("a cookie ended up in %s", p)
+		}
+		return nil
+	})
+
+	// the browser forgets everything, as LibreWolf does when it closes
+	setCookies()
+	a.cookies = nil
+	if code, tried, _ := save(); code != exitOK || tried != "good" {
+		t.Errorf("%d %q", code, tried)
+	}
+}
+
+// The same for a page that sends visitors to a login form.
+func TestPageCookiesAreRenewed(t *testing.T) {
+	a := testApp(t)
+	setCookies := fakeBrowser(t, a)
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/page" {
+			asked.Add(1)
+			if c, _ := r.Cookie("session"); c == nil || c.Value != "good" {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+		}
+		io.WriteString(w, "<title>Members</title>hello")
+	}))
+	defer srv.Close()
+	v := values{"browser": "firefox", "mode": "page"}
+	setCookies("127.0.0.1|session|old")
+	if code := a.save(context.Background(), srv.URL+"/page", v, nil); code != exitFailed || asked.Load() != 1 {
+		t.Errorf("exit %d after %d tries", code, asked.Load())
+	}
+	setCookies("127.0.0.1|session|good")
+	if code := a.save(context.Background(), srv.URL+"/page", v, nil); code != exitOK || asked.Load() != 3 {
+		t.Errorf("exit %d after %d tries", code, asked.Load())
+	}
+	if n := len(findSaves(filepath.Join(a.home, "Archive"))); n != 1 {
+		t.Errorf("%d saves", n)
+	}
+}
+
+// Which cookies are used for a site where the login cookie is known.
+func TestKeptLogin(t *testing.T) {
+	a := testApp(t)
+	a.ui = &ui{quiet: true}
+	value := func(all []cookie, name string) string {
+		for _, c := range siteCookies(all, "x.com") {
+			if c.Name == name {
+				return c.Value
+			}
+		}
+		return ""
+	}
+	browser := func(age time.Duration, c ...cookie) {
+		l := &cookieLoad{done: make(chan struct{}), at: time.Now().Add(-age), cookies: c}
+		close(l.done)
+		a.cookies = map[string]*cookieLoad{"firefox": l}
+	}
+	v := values{"browser": "firefox"}
+	guest := cookie{Name: "guest_id", Value: "g", Domain: ".x.com", Path: "/"}
+	other := cookie{Name: "session", Value: "o", Domain: "other.test", Path: "/"}
+	token := func(s string) cookie { return cookie{Name: "auth_token", Value: s, Domain: ".x.com", Path: "/"} }
+
+	browser(0, guest, token("one"), other)
+	if all, from, _ := a.loadCookies(v, "x.com", false); value(all, "auth_token") != "one" || from.stored {
+		t.Error("browser login", all, from)
+	}
+	// logged out cookies must not replace the kept login
+	browser(0, guest, other)
+	for i := 0; i < 2; i++ {
+		all, from, _ := a.loadCookies(v, "x.com", false)
+		if value(all, "auth_token") != "one" || !from.stored || len(siteCookies(all, "other.test")) != 1 {
+			t.Error("kept login", all, from)
+		}
+	}
+	// a newer one from the browser does
+	browser(0, guest, token("two"))
+	a.loadCookies(v, "x.com", false)
+	if got := value(a.vault.loadCookies("x.com"), "auth_token"); got != "two" {
+		t.Error(got)
+	}
+	a.vault.saveCookies("x.com", []cookie{{Name: "auth_token", Value: "expired", Domain: ".x.com", Path: "/", Expires: 1000}})
+	browser(0, guest)
+	if all, from, _ := a.loadCookies(v, "x.com", false); from.stored || value(all, "auth_token") != "" {
+		t.Error("expired login used", all)
+	}
+	if all, _, _ := a.loadCookies(values{"browser": "none"}, "x.com", false); len(all) != 0 {
+		t.Error("browser none", all)
+	}
+}
+
+func TestNeedsLogin(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"[twitter][error] AuthRequired: authenticated cookies needed to access this timeline": true,
+		"[instagram][error] HTTP redirect to login page (https://www.instagram.com/)":         true,
+		"[twitter][error] 'Could not authenticate you'":                                       true,
+		"[patreon][warning] no 'session_id' cookie set":                                       true,
+		"[ytdl][error] ERROR: Sign in to confirm your age. Use --cookies":                     true,
+		"[downloader.http][warning] No data received (1/5)":                                   false,
+		"[x][error] NotFoundError: Requested user could not be found":                         false,
+		"[x][warning] cookies settings are ignored":                                           false,
+	} {
+		if reNeedsLogin.MatchString(msg) != want {
+			t.Error(msg)
+		}
+	}
+	m := &media{logged: map[string]bool{}}
+	(&app{ui: &ui{quiet: true}}).mediaEvent(m, &event{Type: "log", Msg: "[twitter][error] 403 Forbidden ()"}, values{"output": "quiet"})
+	if !m.denied || m.login {
+		t.Error("403")
+	}
+	own := []cookie{{Name: "auth_token", Value: "x", Domain: ".x.com"}}
+	for want, got := range map[string]string{
+		"refused your login":     loginHint("x.com", own, cookieSource{browser: "librewolf"}, false),
+		"Log in to x.com in":     loginHint("mobile.x.com", nil, cookieSource{browser: "librewolf"}, false),
+		"cookies in c.txt":       loginHint("x.com", own, cookieSource{file: "c.txt"}, false),
+		"login x.com":            loginHint("x.com", nil, cookieSource{}, true),
+		"Choose one with --brow": loginHint("x.com", nil, cookieSource{}, false),
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s: %s", want, got)
+		}
 	}
 }

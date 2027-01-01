@@ -581,11 +581,82 @@ def add_flatpak(cookies):
     cookies._firefox_browser_directory = directories
 
 
+def read_newest(cookies):
+    """Include what a running browser has not merged into its database yet
+
+    Firefox and its relatives write new cookies to a second file first.
+    gallery-dl does not look at it and would miss a recent login.
+    """
+    import shutil
+    import sqlite3
+    import tempfile
+    connect = cookies.DatabaseConnection.__enter__
+
+    def state(path):
+        out = []
+        for name in (path, path + "-wal"):
+            try:
+                st = os.stat(name)
+                out.append((st.st_size, st.st_mtime_ns))
+            except OSError:
+                out.append(None)
+        return out
+
+    def enter(self):
+        before = state(self.path)
+        if not before[1] or not before[1][0]:
+            return connect(self)
+        try:
+            self.directory = tempfile.TemporaryDirectory(
+                prefix="gallery-dla-")
+            copy = os.path.join(self.directory.name, "copy.sqlite")
+            for _ in range(5):
+                shutil.copyfile(self.path, copy)
+                shutil.copyfile(self.path + "-wal", copy + "-wal")
+                after = state(self.path)
+                if before == after:
+                    break
+                before = after
+            self.database = sqlite3.connect(
+                copy, isolation_level=None, check_same_thread=False)
+            self.database.execute("SELECT 1 FROM sqlite_master").fetchone()
+            return self.database
+        except (OSError, sqlite3.Error):
+            if self.database:
+                self.database.close()
+                self.database = None
+            if self.directory:
+                self.directory.cleanup()
+                self.directory = None
+            return connect(self)
+
+    find = cookies._find_most_recently_used_file
+
+    def find_newest(roots, filename):
+        if filename != "cookies.sqlite":
+            return find(roots, filename)
+        roots = (roots,) if isinstance(roots, str) else roots
+        paths = []
+        for root in roots:
+            path = os.path.join(root, filename)
+            if os.path.exists(path):
+                return path
+            paths += [os.path.join(folder, filename)
+                      for folder, _, files in os.walk(root)
+                      if filename in files]
+        return max(paths, default=None, key=lambda path: max(
+            s[1] for s in state(path) + [(0, 0)] if s))
+
+    cookies.DatabaseConnection.__enter__ = enter
+    cookies._find_most_recently_used_file = find_newest
+
+
 def main_cookies(browser):
     from gallery_dl import cookies as browser_cookies
     from gallery_dl.cookies import load_cookies
     import logging
     add_flatpak(browser_cookies)
+    read_newest(browser_cookies)
     logging.disable(logging.ERROR)
     browser, _, profile = browser.partition(":")
     try:

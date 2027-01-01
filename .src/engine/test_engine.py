@@ -172,6 +172,41 @@ class TestCookies(unittest.TestCase):
                     "cookies.sqlite"),
                 path + "/cookies.sqlite")
 
+    def test_running_browser(self):
+        """Cookies a running browser has not merged yet must be found"""
+        import sqlite3
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(cookies, "_find_most_recently_used_file",
+                                  cookies._find_most_recently_used_file), \
+                mock.patch.object(cookies.DatabaseConnection, "__enter__",
+                                  cookies.DatabaseConnection.__enter__):
+            gdla_engine.read_newest(cookies)
+            dbs = {}
+            for name in ("old", "used"):
+                os.mkdir(os.path.join(root, name))
+                path = os.path.join(root, name, "cookies.sqlite")
+                db = dbs[name] = sqlite3.connect(path, isolation_level=None)
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE moz_cookies (name, value, host, path,"
+                           " isSecure, expiry, originAttributes)")
+                db.execute("INSERT INTO moz_cookies VALUES "
+                           "('a', ?, '.x.com', '/', 1, 0, '')", (name,))
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                os.utime(path, (1000, 1000 if name == "used" else 2000))
+            dbs["used"].execute("UPDATE moz_cookies SET value = 'new login'")
+            before = os.stat(os.path.join(root, "used", "cookies.sqlite"))
+
+            def read(path):
+                return [c.value for c in
+                        cookies.load_cookies(("firefox", path))]
+            # the profile in use, although its main file is older
+            self.assertEqual(read(root), ["new login"])
+            self.assertEqual(read(os.path.join(root, "old")), ["old"])
+            after = os.stat(os.path.join(root, "used", "cookies.sqlite"))
+            self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+            for db in dbs.values():
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
