@@ -26,14 +26,18 @@ func interactive() bool {
 
 func newConsole() *console {
 	if interactive() {
-		t := term.NewTerminal(struct {
-			io.Reader
-			io.Writer
-		}{os.Stdin, os.Stdout}, "")
-		t.AutoCompleteCallback = complete
-		return &console{term: t}
+		return &console{term: newTerminal(os.Stdin, os.Stdout)}
 	}
 	return &console{lines: bufio.NewReader(os.Stdin)}
+}
+
+func newTerminal(in io.Reader, out io.Writer) *term.Terminal {
+	t := term.NewTerminal(struct {
+		io.Reader
+		io.Writer
+	}{in, out}, "")
+	t.AutoCompleteCallback = complete
+	return t
 }
 
 func (c *console) read(prompt string, hidden bool) (string, error) {
@@ -65,7 +69,18 @@ func (c *console) read(prompt string, hidden bool) (string, error) {
 	if err == term.ErrPasteIndicator {
 		err = nil
 	}
+	if err != nil {
+		c.term = renewTerminal(c.term, os.Stdin, os.Stdout)
+	}
 	return strings.TrimSpace(line), err
+}
+
+// renewTerminal keeps only the history. A terminal that has read Ctrl-C or
+// Ctrl-D reads it again at every following question.
+func renewTerminal(old *term.Terminal, in io.Reader, out io.Writer) *term.Terminal {
+	t := newTerminal(in, out)
+	t.History = old.History
+	return t
 }
 
 var commands = []string{"options", "set", "reset", "login", "list", "open", "verify", "prune", "setup", "help", "quit"}
@@ -100,6 +115,9 @@ func (a *app) loadSettings() values {
 		a.ui.warn("your saved options could not be read: %v", err)
 	}
 	for key, val := range saved {
+		if key == "folder" && !filepath.IsAbs(expandHome(val)) {
+			val = filepath.Join(a.home, val) // saved by version 1.0
+		}
 		v.set(key, val) // ignores options that no longer exist
 	}
 	return v
@@ -202,15 +220,25 @@ func (a *app) prompt() int {
 			u.fail("%v", err)
 			continue
 		}
+		switch {
+		case inv.help:
+			u.print(promptHelp)
+			continue
+		case inv.about:
+			u.print("gallery-dla " + version)
+			continue
+		case inv.plain:
+			a.plain(splitArgs(line))
+			continue
+		}
 		if bad := notLinks(inv.links); bad != "" || len(inv.links) == 0 {
 			u.fail("%q is not a link or a command. Type help for a list.", line)
 			continue
 		}
-		merged := v.clone()
-		for key, val := range inv.vals {
-			merged[key] = val
+		if len(inv.given) == 0 && len(inv.extra) == 0 && !a.askFeed(c, v, inv.links) {
+			continue
 		}
-		inv.vals = merged
+		inv.vals = inv.over(v)
 		u.print(u.dim("To run this again without setup, run:"))
 		u.print("  " + printable(commandLine(selfCommand(), runtime.GOOS, inv)))
 		code = a.saveAll(inv)
@@ -221,6 +249,7 @@ func (a *app) prompt() int {
 }
 
 const promptHelp = `  LINK [LINK...]     save pages; options can follow, e.g. LINK --range 1-10
+  @NAME              save an X profile (@name.bsky.social, @name@server work too)
   options            see and change all options
   set NAME VALUE     change one option, e.g. set mode page
   reset [NAME]       back to the default
@@ -232,9 +261,94 @@ const promptHelp = `  LINK [LINK...]     save pages; options can follow, e.g. LI
   setup              download gallery-dl's requirements
   quit               or press Ctrl-D`
 
+// feedQuestions are asked before saving a feed, if the site knows them.
+var feedQuestions = []struct{ key, text string }{
+	{"text-posts", "Include text-only posts?"},
+	{"reposts", "Include reposts?"},
+	{"own-replies", "Include replies? (y = all, s = only their own threads, n = none)"},
+	{"quoted", "Include quoted posts?"},
+	{"stop-after", "Stop after how many posts in a row that you already have? (0 = never)"},
+	{"wait-requests", "Seconds between requests"},
+}
+
+// askFeed asks what to keep of a feed. The answers are remembered and offered
+// as defaults the next time. It returns false to go back without saving.
+func (a *app) askFeed(c *console, v values, links []string) bool {
+	if c.term == nil || !v.on("ask") || v.get("mode") == "page" {
+		return true // piped input holds links, not answers
+	}
+	keys := map[string]bool{}
+	for _, l := range links {
+		u, err := parseLink(l)
+		if err != nil {
+			continue
+		}
+		if r := findRule(u.Hostname()); r.feed != "" && !strings.Contains(u.Path, r.single) {
+			for _, k := range strings.Fields(r.feed) {
+				keys[k] = true
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return true
+	}
+	a.ui.print(a.ui.dim("Enter keeps the answer in brackets. To stop being asked: set ask off"))
+	changed := false
+	for _, q := range feedQuestions {
+		for keys[q.key] {
+			line, err := c.read("  "+q.text+" "+answerHint(q.key, v)+": ", false)
+			if err != nil {
+				return false
+			}
+			if line == "" {
+				break
+			}
+			if err := v.set(q.key, feedAnswer(q.key, line)); err != nil {
+				a.ui.fail("%v", err)
+				continue
+			}
+			changed = true
+			break
+		}
+	}
+	if changed {
+		a.storeSettings(v)
+	}
+	return true
+}
+
+func answerHint(key string, v values) string {
+	val := v.get(key)
+	switch {
+	case key == "own-replies":
+		return "[" + map[string]string{"all": "y", "none": "n"}[val] + map[bool]string{true: "s"}[val == "self"] + "]"
+	case key == "wait-requests" && val == "":
+		return "[1.5]"
+	case val == "on":
+		return "[Y/n]"
+	case val == "off":
+		return "[y/N]"
+	}
+	return "[" + val + "]"
+}
+
+func feedAnswer(key, line string) string {
+	if key == "own-replies" {
+		switch strings.ToLower(line) {
+		case "y", "yes", "a":
+			return "all"
+		case "s":
+			return "self"
+		case "n", "no":
+			return "none"
+		}
+	}
+	return line
+}
+
 func notLinks(links []string) string {
 	for _, l := range links {
-		if !strings.Contains(l, ".") && !strings.Contains(l, ":") {
+		if !strings.Contains(l, ".") && !strings.Contains(l, ":") && handleLink(l) == "" {
 			return l
 		}
 	}

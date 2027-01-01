@@ -21,6 +21,7 @@ import copy
 import types
 import hashlib
 import threading
+import weakref
 
 # isolated mode (-I) ignores PYTHONPATH and the script's own folder
 sys.path[:0] = [
@@ -79,6 +80,36 @@ def refuse_direct_dns():
     socket.gethostbyname = socket.gethostbyname_ex = blocked
 
 
+def exit_with_parent():
+    """Stop when gallery-dla is gone, e.g. because its window was closed
+
+    It keeps our stdin open for as long as it runs.
+    """
+    fd = os.dup(0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)  # helpers like ffmpeg must not wait for input
+    os.close(null)
+
+    def wait():
+        try:
+            while os.read(fd, 1024):
+                pass
+        except OSError:
+            pass
+        os._exit(1)
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def widen_pools(size):
+    """Keep one connection per download thread instead of at most 10"""
+    from gallery_dl.extractor import common
+    orig = common.RequestsAdapter.init_poolmanager
+
+    def init_poolmanager(self, connections, maxsize, *args, **kwargs):
+        return orig(self, connections, max(maxsize, size), *args, **kwargs)
+    common.RequestsAdapter.init_poolmanager = init_poolmanager
+
+
 def to_cookies(items):
     from http.cookiejar import Cookie
     return [
@@ -101,6 +132,7 @@ def make_job_class(events, job_opts):
     store = job_opts.get("store")
     proxy = job_opts.get("proxy")
     tor = job_opts.get("tor")
+    stop_after = int(job_opts.get("stop_after") or 0)
     local = threading.local()
 
     class Out():
@@ -170,6 +202,7 @@ def make_job_class(events, job_opts):
             self.post = parent.post if self.attached else 0
             self.shared = Shared() if self.root else parent.shared
             self.keygen = None
+            self.files_seen = self.files_new = self.known_posts = 0
 
             overrides = {"base-directory": job_opts["dir"]}
             if not job_opts.get("user_archive"):
@@ -207,6 +240,8 @@ def make_job_class(events, job_opts):
             )
 
         def handle_directory(self, kwdict):
+            if stop_after:
+                self._check_known()
             job.DownloadJob.handle_directory(self, kwdict)
             if self.attached:
                 return  # files of a site linked from a post belong to it
@@ -218,6 +253,19 @@ def make_job_class(events, job_opts):
                 "post", id=self.post, post=gdla_sites.describe(
                     category, kwdict),
                 data=util.filter_dict(kwdict))
+
+        def _check_known(self):
+            """Stop once enough posts in a row are in an earlier save
+
+            Posts without files say nothing either way.
+            """
+            if self.files_seen:
+                self.known_posts = (
+                    0 if self.files_new else self.known_posts + 1)
+                self.files_seen = self.files_new = 0
+                if self.known_posts >= stop_after:
+                    events.emit("stopped", n=self.known_posts)
+                    raise exception.StopExtraction()
 
         def handle_url(self, url, kwdict):
             shared = self.shared
@@ -234,6 +282,10 @@ def make_job_class(events, job_opts):
                     key = self.keygen(kwdict)
                 except Exception:
                     pass
+            if stop_after:
+                self.files_seen += 1
+                if key is None or not known_object(key):
+                    self.files_new += 1
             pathfmt = self._clone_pathfmt(kwdict, key)
 
             # gallery-dl's own download logic runs on a per-file copy
@@ -267,9 +319,8 @@ def make_job_class(events, job_opts):
                 try:
                     cache = local.downloaders
                 except AttributeError:
-                    cache = local.downloaders = {}
-                worker.downloaders = cache.setdefault(
-                    id_of(self.extractor), {})
+                    cache = local.downloaders = weakref.WeakKeyDictionary()
+                worker.downloaders = cache.setdefault(self.extractor, {})
                 for d in worker.downloaders.values():
                     if d is not None:
                         d.out = worker.out
@@ -298,7 +349,7 @@ def make_job_class(events, job_opts):
                     self.shared.claimed = {
                         p: o for p, o in self.shared.claimed.items()
                         if o is not worker.pathfmt}
-                events.emit("fail", id=id, url=url)
+                events.emit("fail", id=id, url=url, post_id=self.post)
 
         def _clone_pathfmt(self, kwdict, key):
             orig = self.pathfmt
@@ -322,7 +373,8 @@ def make_job_class(events, job_opts):
                         clone.gdla_linked = True
                         return True
                 return exists()
-            if self.extractor.config("skip", True) is True:
+            if (skip := self.extractor.config("skip", True)) and \
+                    skip != "enumerate":
                 clone.exists = check
             return clone
 
@@ -340,22 +392,29 @@ def make_job_class(events, job_opts):
                 self.status |= self.shared.status
             job.DownloadJob.handle_finalize(self)
 
-    id_of = id
-
-    def link_known(key, pathfmt):
-        """Reuse a file downloaded for an earlier save"""
+    def known_object(key):
+        """Return the stored file of an item from an earlier save"""
         if not store or job_opts.get("refetch"):
-            return False
+            return None
         digest = hashlib.sha256(key.encode()).hexdigest()
         try:
             with open(os.path.join(
                     store, "media", digest[:2], digest)) as fp:
                 sha = json.load(fp)["sha256"]
-            os.makedirs(pathfmt.realdirectory, exist_ok=True)
-            os.link(os.path.join(store, "objects", sha[:2], sha),
-                    pathfmt.realpath)
-            return True
         except (OSError, ValueError, KeyError):
+            return None
+        path = os.path.join(store, "objects", sha[:2], sha)
+        return path if os.path.exists(path) else None
+
+    def link_known(key, pathfmt):
+        """Reuse a file downloaded for an earlier save"""
+        if (path := known_object(key)) is None:
+            return False
+        try:
+            os.makedirs(pathfmt.realdirectory, exist_ok=True)
+            os.link(path, pathfmt.realpath)
+            return True
+        except OSError:
             return False
 
     def run_job(url):
@@ -364,14 +423,7 @@ def make_job_class(events, job_opts):
             events.emit("none")
             raise exception.StopExtraction()
 
-        tuning = [gdla_sites.DEFAULTS]
-        if job_opts.get("replies"):
-            tuning.insert(0, gdla_sites.REPLIES)
-        for table in tuning:
-            for name in {extr.basecategory, extr.category} - {""}:
-                for key, value in table.get(name, {}).items():
-                    if config.get(("extractor", extr.category), key) is None:
-                        config.set(("extractor", extr.category), key, value)
+        gdla_sites.tune(extr, job_opts)
 
         if js := job_opts.get("js"):
             runtimes = {"js_runtimes": {
@@ -431,6 +483,7 @@ def main_media():
     import requests.adapters  # noqa: F401
     preload(extractor)
     import gdla_sites
+    gdla_sites.patch()
     for name in gdla_sites.MODULES:
         extractor.add_module(
             __import__("gdla_sites." + name, fromlist=("_",)))
@@ -442,6 +495,8 @@ def main_media():
     if not line.strip():
         return 0
     opts = json.loads(line)
+    exit_with_parent()
+    widen_pools(int(opts.get("threads") or 4) + 2)
     if opts.get("tor"):
         refuse_direct_dns()
 
@@ -479,9 +534,32 @@ def main_media():
     return 0
 
 
+# Flatpak folders gallery-dl does not look into
+FLATPAK = {
+    "librewolf": ("io.gitlab.librewolf-community/.librewolf",
+                  "io.gitlab.librewolf-community/config/librewolf"),
+    "zen"      : ("app.zen_browser.zen/.zen",),
+    "floorp"   : ("one.ablaze.floorp/.floorp",),
+}
+
+
+def add_flatpak(cookies):
+    orig = cookies._firefox_browser_directory
+
+    def directories(browser):
+        dirs = orig(browser)
+        if isinstance(dirs, tuple):
+            dirs += tuple(os.path.expanduser("~/.var/app/" + path)
+                          for path in FLATPAK.get(browser, ()))
+        return dirs
+    cookies._firefox_browser_directory = directories
+
+
 def main_cookies(browser):
+    from gallery_dl import cookies as browser_cookies
     from gallery_dl.cookies import load_cookies
     import logging
+    add_flatpak(browser_cookies)
     logging.disable(logging.ERROR)
     browser, _, profile = browser.partition(":")
     try:

@@ -23,6 +23,9 @@ $ ./gallery-dla
 url: https://bsky.app/profile/bsky.app
 ```
 
+User names work too: `@name` for X, `@name.bsky.social` for Bluesky,
+`@name@server` for Mastodon.
+
 On macOS and Linux you may first need `chmod +x FILE`. The files are not
 signed: macOS asks you to allow them under System Settings > Privacy &
 Security, and Windows may show a SmartScreen warning.
@@ -66,6 +69,27 @@ Any link works. On top of that:
 Threads only gets its bare page saved, because it shows no posts to logged out
 visitors. Pages behind a "checking your browser" screen cannot be saved.
 
+## Feeds
+
+When you enter an X or Bluesky profile, you are asked what to keep. Enter keeps
+the answer in brackets, and your answers are remembered. `set ask off` stops
+the questions. The same choices as options:
+
+| Option | Default | |
+| --- | --- | --- |
+| `--text-posts` | on | posts without media |
+| `--reposts` | off | what the account reposted |
+| `--own-replies` | self | its replies: `self` (its own threads), `all` or `none` |
+| `--quoted` | off | posts it quotes |
+| `--stop-after N` | 0 | stop after N posts in a row that you already have |
+| `--wait-requests` | 1.5 on X | seconds between requests |
+
+A link to a single post always saves that post and what it quotes. With
+`--stop-after`, a save holds only the new posts and the last few known ones, so
+use it once you have a full save. Posts without media do not count towards N.
+
+Files from X are named `POST-ID_FILE-NAME` and sit directly in `media/`.
+
 ## Options
 
 Type `options` at the prompt to see and change all of them. They are
@@ -106,6 +130,7 @@ Needs Go 1.26+ and Python 3.9+.
 python3 .src/build.py          # all systems, into releases/VERSION
 python3 .src/build.py local    # this system
 cd .src/app && go test ./...
+python3 .src/engine/test_engine.py
 ```
 
 ## Licence

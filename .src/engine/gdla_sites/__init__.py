@@ -11,11 +11,9 @@ MODULES = ("lemmy",)
 # Options for keeping whole posts instead of only their media. A user's own
 # gallery-dl configuration takes precedence.
 DEFAULTS = {
-    "twitter"  : {"text-tweets": True, "quoted": True, "cards": True},
-    "nitter"   : {"quoted": True},
-    "bluesky"  : {"quoted": True, "metadata": "facets"},
-    "mastodon" : {"text-posts": True, "cards": True},
-    "misskey"  : {"text-posts": True},
+    "twitter"  : {"cards": True, "directory": [], "sleep-request": 1.5},
+    "bluesky"  : {"metadata": "facets"},
+    "mastodon" : {"cards": True},
     "tumblr"   : {"inline": True},
     "weibo"    : {"text": True, "movies": True},
     "facebook" : {"author-followups": True},
@@ -25,10 +23,103 @@ DEFAULTS = {
 
 # extra options when replies were asked for
 REPLIES = {
-    "twitter"  : {"conversations": "accessible", "replies": True},
+    "twitter"  : {"conversations": "accessible"},
     "bluesky"  : {"depth": "50"},
-    "facebook" : {"author-followups": True},
 }
+
+# gallery-dl's names for the options that choose what to keep of a feed
+FEED = {
+    "text-posts": {"twitter": "text-tweets", "mastodon": "text-posts",
+                   "misskey": "text-posts"},
+    "reposts"   : {"twitter": "retweets", "nitter": "retweets",
+                   "bluesky": "reposts", "mastodon": "reblogs",
+                   "misskey": "renotes", "weibo": "retweets"},
+    "quoted"    : {"twitter": "quoted", "nitter": "quoted",
+                   "bluesky": "quoted"},
+}
+
+# A link to a single post always gets that post, whatever is left out of
+# feeds. Without this, a link to somebody's reply would save nothing.
+SINGLE = {
+    "twitter" : ("tweet", {"text-tweets": True, "quoted": True,
+                           "retweets": True, "replies": True}),
+    "nitter"  : ("tweet", {"quoted": True, "retweets": True}),
+    "bluesky" : ("post", {"quoted": True}),
+    "mastodon": ("status", {"text-posts": True, "reblogs": True,
+                            "replies": True}),
+    "misskey" : ("note", {"text-posts": True, "renotes": True,
+                          "replies": True}),
+}
+
+
+def feed_options(category, feed):
+    """Translate feed settings to a site's options
+
+    Returns {option: (value, name of the setting it comes from)}
+    """
+    options = {}
+    for setting, names in FEED.items():
+        if category in names and setting in feed:
+            options[names[category]] = (feed[setting] == "on", setting)
+
+    replies = feed.get("own-replies")
+    if replies and category == "twitter":
+        options["replies"] = (
+            {"all": True, "none": False}.get(replies, "self"), "own-replies")
+    elif replies and category in {"mastodon", "misskey"}:
+        # these cannot tell threads from replies to others
+        options["replies"] = (replies != "none", "own-replies")
+    elif category == "bluesky":
+        # its default feed leaves out posts without media
+        if replies == "all":
+            options["include"] = ("replies", "own-replies")
+        else:
+            options["include"] = (
+                "media" if feed.get("text-posts") == "off" else "posts",
+                "text-posts")
+    return options
+
+
+def tune(extr, opts):
+    """Apply defaults and feed settings to gallery-dl's configuration"""
+    from gallery_dl import config
+    category = extr.basecategory or extr.category
+    path = ("extractor", category)
+    given = opts.get("given") or ()
+
+    options = {key: (value, None) for key, value in
+               DEFAULTS.get(category, {}).items()}
+    options.update(feed_options(category, opts.get("feed") or {}))
+    if opts.get("replies"):
+        for key, value in REPLIES.get(category, {}).items():
+            options[key] = (value, "replies")
+
+    # look at all of the user's own options before changing any
+    free = {key for key, (_, setting) in options.items()
+            if setting in given or config.interpolate(path, key) is None}
+    single, always = SINGLE.get(category, (None, {}))
+    always = {key: value for key, value in always.items()
+              if key in free or key not in options}
+    if category == "twitter":
+        if "sleep-request" in free and not opts.get("replies"):
+            always["sleep-request"] = 0  # only two or three requests
+        if "replies" in free and options["replies"][0] == "self":
+            # there is no account whose threads these could be
+            for sub in ("search", "hashtag", "home", "list", "community"):
+                config.setdefault(path + (sub,), "replies", True)
+
+    for key in free:
+        config.set(path, key, options[key][0])
+    for key, value in always.items():
+        config.setdefault(path + (single,), key, value)
+
+
+def patch():
+    """Name X's files after the post and X's own name for the file"""
+    from gallery_dl.extractor import twitter
+    twitter.TwitterExtractor.filename_fmt = \
+        "{tweet_id}_{filename|num}.{extension}"
+
 
 LINKS = {
     "twitter": "https://x.com/{author[name]}/status/{tweet_id}",

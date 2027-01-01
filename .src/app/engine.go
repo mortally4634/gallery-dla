@@ -117,6 +117,10 @@ type mediaJob struct {
 	Ignore      []string `json:"ignore"`
 	UserArchive bool     `json:"user_archive"`
 	Replies     bool     `json:"replies"`
+	// what to keep of feeds, and which of it the user has set
+	Feed      map[string]string `json:"feed"`
+	Given     []string          `json:"given"`
+	StopAfter int               `json:"stop_after"`
 	// JavaScript runtime for yt-dlp, by name
 	JS map[string]string `json:"js,omitempty"`
 }
@@ -172,7 +176,7 @@ func (s *standby) run(ctx context.Context, job *mediaJob, report func(*event)) e
 		return err
 	}
 	_, err = s.in.Write(append(b, '\n'))
-	s.in.Close()
+	// from here on the engine stops when its input closes, however that happens
 	finished := false
 	if err == nil {
 		r := bufio.NewReaderSize(s.out, 64<<10)
@@ -188,6 +192,7 @@ func (s *standby) run(ctx context.Context, job *mediaJob, report func(*event)) e
 			}
 		}
 	}
+	s.in.Close()
 	err = s.cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()

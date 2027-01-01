@@ -28,6 +28,8 @@ type post struct {
 	id    int
 	data  json.RawMessage
 	files []string // relative to the save folder
+
+	failed bool // a file is missing
 }
 
 // writePosts creates a page showing posts and their media, and posts.json
@@ -49,7 +51,7 @@ func writePosts(dir, name string, d *details, posts []*post) error {
 	if title == "" {
 		title = d.URL
 	}
-	fmt.Fprintf(&b, postsHead, offlineMP, esc(title), esc(title), esc(safeLink(d.URL)), esc(d.URL), esc(strings.Replace(d.SavedAt, "T", " ", 1)), len(posts))
+	fmt.Fprintf(&b, postsHead, offlineMP, esc(title), esc(title), esc(safeLink(d.URL)), esc(d.URL), esc(strings.Replace(d.SavedAt, "T", " ", 1)), plural(len(posts), "post"))
 	for _, p := range posts {
 		b.WriteString("<article>\n<header>")
 		if p.Author != "" {
@@ -117,7 +119,7 @@ footer { margin-top: 8px; }
 </style>
 <main>
 <h1>%s</h1>
-<p class="about"><a href="%s">%s</a><br>Saved %s, %d posts</p>
+<p class="about"><a href="%s">%s</a><br>Saved %s, %s</p>
 `
 
 func embedFile(f string) string {

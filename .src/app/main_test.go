@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -120,13 +122,16 @@ func TestHonestRetry(t *testing.T) {
 
 func TestParseLink(t *testing.T) {
 	for in, want := range map[string]string{
-		"example.com/a":          "https://example.com/a",
-		"HTTP://Example.com":     "http://Example.com",
-		"abc.onion/x":            "http://abc.onion/x",
-		"example.com:8080/a":     "https://example.com:8080/a",
-		"localhost:80":           "http://localhost:80",
-		"ytdl:https://a.test/v":  "ytdl:https://a.test/v",
-		"https://a.test/?q=a b&": "https://a.test/?q=a b&",
+		"example.com/a":            "https://example.com/a",
+		"HTTP://Example.com":       "http://Example.com",
+		"abc.onion/x":              "http://abc.onion/x",
+		"example.com:8080/a":       "https://example.com:8080/a",
+		"localhost:80":             "http://localhost:80",
+		"ytdl:https://a.test/v":    "ytdl:https://a.test/v",
+		"https://a.test/?q=a b&":   "https://a.test/?q=a b&",
+		"@NASA":                    "https://x.com/NASA",
+		"@bsky.app":                "https://bsky.app/profile/bsky.app",
+		"@Gargron@mastodon.social": "https://mastodon.social/@Gargron",
 	} {
 		u, err := parseLink(in)
 		if err != nil || u.String() != want {
@@ -554,5 +559,316 @@ class FixtureExtractor(Extractor):
 	page, _ := os.ReadFile(filepath.Join(saves[0], "index.html"))
 	if strings.Count(string(page), "<article>") != 3 || strings.Count(string(page), "<img") != 30 || !strings.Contains(string(page), "post &lt;2&gt;") {
 		t.Errorf("posts page: %s", page)
+	}
+}
+
+// What is typed with a link wins over saved options, also when it is the
+// default.
+func TestTypedOptionsWin(t *testing.T) {
+	inv, err := parseArgs([]string{"--mode", "full", "--threads", "8", "https://a.test/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := inv.over(values{"mode": "page", "threads": "4", "scripts": "on"})
+	if got.get("mode") != "full" || got.get("threads") != "8" || !got.on("scripts") {
+		t.Error(got)
+	}
+}
+
+// gallery-dl silently ignores sizes like 50MB and takes 2026 for a timestamp.
+func TestEngineArgs(t *testing.T) {
+	v := values{}
+	for key, val := range map[string]string{"max-size": "50MB", "min-size": "1.5 k", "speed": "800k-2M",
+		"after": "2026", "before": "2026-03T10:00", "types": " , "} {
+		if err := v.set(key, val); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := strings.Join(v.engineArgs(), " ")
+	want := "--date-after=2026-01-01 --date-before=2026-03-01T10:00 --filesize-min=1536 --filesize-max=52428800 --limit-rate=819200-2097152"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	v = values{"types": "jpg,.PNG"}
+	if got := strings.Join(v.engineArgs(), " "); got != "--filter=extension in ('jpg', 'jpg', 'jpeg', 'jpe', 'png',)" {
+		t.Error(got)
+	}
+}
+
+func TestFolderSetting(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, _ := os.Getwd()
+	for in, want := range map[string]string{"saves": filepath.Join(wd, "saves"), "~/x": "~/x", "archive": "archive"} {
+		v := values{}
+		v.set("folder", in)
+		if got := v.get("folder"); got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+	a := testApp(t)
+	os.MkdirAll(a.vault.dir, 0o700)
+	os.WriteFile(a.settingsFile(), []byte(`{"folder": "old"}`), 0o600)
+	if got := a.folder(a.loadSettings()); got != filepath.Join(a.home, "old") {
+		t.Error(got)
+	}
+}
+
+func TestSaveDirStaysInside(t *testing.T) {
+	root := t.TempDir()
+	for _, link := range []string{"https://../x", "https://.../..", "https://a.test/../../..", "https://.store/objects"} {
+		u, err := url.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir, err := saveDir(root, u, time.Now())
+		rel, _ := filepath.Rel(root, dir)
+		if err != nil || !filepath.IsLocal(rel) || strings.Count(rel, string(filepath.Separator)) != 2 || strings.HasPrefix(rel, ".store") {
+			t.Errorf("%s: %s %v", link, rel, err)
+		}
+	}
+}
+
+func TestShortWindowsPath(t *testing.T) {
+	for in, want := range map[string]string{
+		`\\?\C:\a\b.jpg`:          `C:\a\b.jpg`,
+		`\\?\UNC\srv\share\b.jpg`: `\\srv\share\b.jpg`,
+		"/home/a/b.jpg":           "/home/a/b.jpg",
+	} {
+		if got := shortWindowsPath(in); got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+}
+
+// A site that stops in the middle of a file must not hang the save, and a
+// file that was cut short is asked for again.
+func TestStalledDownload(t *testing.T) {
+	var tries sync.Map
+	first := func(path string) bool { _, seen := tries.LoadOrStore(path, true); return !seen }
+	hang := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) {
+		if first("/page") {
+			w.Header().Set("Content-Length", "5000")
+			fmt.Fprint(w, "<title>cut")
+			return
+		}
+		fmt.Fprint(w, "<title>whole</title><img src=slow.png><img src=dead.png>")
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Length", "6")
+		fmt.Fprint(w, "abc")
+		if r.URL.Path == "/dead.png" || first(r.URL.Path) {
+			w.(http.Flusher).Flush()
+			select {
+			case <-hang:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		fmt.Fprint(w, "def")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	defer close(hang)
+	a := testApp(t)
+	start := time.Now()
+	v := values{"browser": "none", "mode": "page", "timeout": "1", "retries": "1"}
+	if code := a.save(context.Background(), srv.URL+"/page", v, nil); code != exitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Error("took", time.Since(start))
+	}
+	save := findSaves(filepath.Join(a.home, "archive"))[0]
+	var d details
+	readJSON(filepath.Join(save, "details.json"), &d)
+	if d.Title != "whole" || len(d.Failed) != 1 || !strings.Contains(d.Failed[0].Error, "stopped sending") {
+		t.Errorf("%+v", d)
+	}
+	for _, f := range d.Files {
+		if strings.HasPrefix(f.Path, "files/slow") && f.Size != 6 {
+			t.Errorf("%+v", f)
+		}
+	}
+}
+
+// Ctrl-C has to reach gallery-dl when it runs by itself.
+func TestPlainKeepsInterrupt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip()
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	a := testApp(t)
+	a.eng.command = []string{"python3", "-c", "import signal, sys; open(sys.argv[-1], 'w').write(str(signal.getsignal(signal.SIGINT)))"}
+	a.eng.env = os.Environ()
+	if code := a.plain([]string{out}); code != exitOK {
+		t.Fatal(code)
+	}
+	if b, _ := os.ReadFile(out); !strings.Contains(string(b), "default_int_handler") {
+		t.Errorf("gallery-dl would ignore Ctrl-C: %s", b)
+	}
+}
+
+func TestFeedAnswers(t *testing.T) {
+	v := values{}
+	for _, c := range [][3]string{{"text-posts", "n", "off"}, {"reposts", "Y", "on"}, {"own-replies", "y", "all"},
+		{"own-replies", "N", "none"}, {"own-replies", "s", "self"}, {"stop-after", "5", "5"}, {"wait-requests", "2", "2"}} {
+		if err := v.set(c[0], feedAnswer(c[0], c[1])); err != nil || v.get(c[0]) != c[2] {
+			t.Errorf("%v: %s %v", c, v.get(c[0]), err)
+		}
+	}
+	for key, want := range map[string]string{"text-posts": "[y/N]", "reposts": "[Y/n]", "own-replies": "[s]", "stop-after": "[5]", "wait-requests": "[2]"} {
+		if got := answerHint(key, v); got != want {
+			t.Errorf("%s: %s", key, got)
+		}
+	}
+	if answerHint("wait-requests", values{}) != "[1.5]" {
+		t.Error("delay hint")
+	}
+	for _, q := range feedQuestions {
+		if findSetting(q.key) == nil {
+			t.Error(q.key)
+		}
+	}
+}
+
+// A feed of 6 posts, the third without media. After a first save, stop-after
+// ends the second one early, and -A does the same by files.
+func TestFeedOptions(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/feed" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write([]byte("\xff\xd8\xff" + r.URL.Path))
+	}))
+	defer srv.Close()
+	a := testApp(t)
+	mods := t.TempDir()
+	os.WriteFile(filepath.Join(mods, "fixture.py"), []byte(`
+import os
+from gallery_dl.extractor.common import Extractor, Message
+class FixtureExtractor(Extractor):
+    category = "fixture"
+    subcategory = "feed"
+    directory_fmt = ()
+    filename_fmt = "{num}.{extension}"
+    archive_fmt = "{num}"
+    pattern = r"(https?://127\.0\.0\.1:\d+)/feed"
+    example = "http://127.0.0.1:1/feed"
+    def items(self):
+        newest = int(self.config("newest"))
+        for num in range(newest, newest - 6, -1):
+            data = {"content": f"post {num}", "num": num, "extension": "jpg"}
+            yield Message.Directory, "", data
+            if num != 4:
+                yield Message.Url, f"{self.groups[0]}/{num}.jpg", data
+`), 0o644)
+	run := func(v values, newest string, extra ...string) (posts, files int) {
+		t.Helper()
+		v["browser"], v["config"] = "none", "off"
+		if code := a.save(context.Background(), srv.URL+"/feed", v, append([]string{"-X", mods, "-o", "newest=" + newest}, extra...)); code != exitOK {
+			t.Fatalf("exit %d", code)
+		}
+		save := findSaves(filepath.Join(a.home, "archive"))[0]
+		var all []any
+		readJSON(filepath.Join(save, "posts.json"), &all)
+		got, _ := os.ReadDir(filepath.Join(save, "media"))
+		return len(all), len(got)
+	}
+	if p, f := run(values{}, "6"); p != 6 || f != 5 {
+		t.Errorf("first: %d posts, %d files", p, f)
+	}
+	// 8 and 7 are new, 6 and 5 known, 4 has no media
+	if p, f := run(values{"stop-after": "2"}, "8"); p != 4 || f != 4 {
+		t.Errorf("stop-after: %d posts, %d files", p, f)
+	}
+	if p, f := run(values{"stop-after": "2", "refetch": "on"}, "8"); p != 6 || f != 5 {
+		t.Errorf("refetch: %d posts, %d files", p, f)
+	}
+	if _, f := run(values{}, "9", "-A", "3"); f != 4 {
+		t.Errorf("-A: %d files", f)
+	}
+	if p, _ := run(values{"text-posts": "off"}, "6"); p != 5 {
+		t.Errorf("text-posts off: %d posts", p)
+	}
+}
+
+func TestFeedOwner(t *testing.T) {
+	nasa := &post{Author: "NASA", Handle: "NASA"}
+	bsky := &post{Author: "Bluesky", Handle: "bsky.app"}
+	for _, c := range []struct {
+		posts []*post
+		want  string
+	}{{[]*post{nasa}, ""}, {[]*post{nasa, nasa}, "NASA"}, {[]*post{bsky, bsky}, "Bluesky (@bsky.app)"},
+		{[]*post{nasa, bsky}, ""}, {[]*post{{}, {}}, ""}, {[]*post{nasa, bsky, bsky}, "Bluesky (@bsky.app)"}} {
+		got := ""
+		if p := feedOwner(c.posts); p != nil {
+			got = p.name()
+		}
+		if got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
+	}
+	if mentions("X", nasa) || !mentions("nasa (@NASA) / X", nasa) {
+		t.Error("mentions")
+	}
+}
+
+// If this program is killed, its downloads must not go on without it.
+func TestEngineStopsWithParent(t *testing.T) {
+	asked, hang := make(chan struct{}, 9), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		select {
+		case <-hang:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(hang)
+	a := testApp(t)
+	s, err := a.eng.standby()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := json.Marshal(&mediaJob{URL: srv.URL + "/a.jpg", Dir: filepath.Join(a.home, "media"), Args: []string{"--config-ignore"}})
+	s.in.Write(append(job, '\n'))
+	select {
+	case <-asked:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no download: ", s.stderr.last())
+	}
+	s.in.Close() // what the system does when a process dies
+	done := make(chan struct{})
+	go func() { s.cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.cmd.Process.Kill()
+		t.Error("still running")
+	}
+}
+
+// Going back from a question with Ctrl-D must not also end the program.
+func TestCtrlDIsReadOnce(t *testing.T) {
+	in := strings.NewReader("one\r\x04two\r")
+	tm := newTerminal(in, io.Discard)
+	if line, err := tm.ReadLine(); line != "one" || err != nil {
+		t.Fatal(line, err)
+	}
+	if _, err := tm.ReadLine(); err != io.EOF {
+		t.Fatal(err)
+	}
+	tm = renewTerminal(tm, strings.NewReader("two\r"), io.Discard)
+	if line, err := tm.ReadLine(); line != "two" || err != nil {
+		t.Errorf("%q %v", line, err)
+	}
+	if tm.History.Len() != 2 || tm.History.At(1) != "one" {
+		t.Error("history lost")
 	}
 }

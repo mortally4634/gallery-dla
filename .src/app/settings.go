@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type setting struct {
 var (
 	reNum   = regexp.MustCompile(`^\d+$`)
 	reSize  = regexp.MustCompile(`(?i)^\d+(\.\d+)?\s*[kmgt]?i?b?$`)
+	reRate  = regexp.MustCompile(`(?i)^\d+(\.\d+)?\s*[kmgt]?i?b?(-\d+(\.\d+)?\s*[kmgt]?i?b?)?$`)
 	reRange = regexp.MustCompile(`^-?\d+([-:]\d*)*(,\s*-?\d+([-:]\d*)*)*$`)
 	reSecs  = regexp.MustCompile(`^\d+(\.\d+)?(-\d+(\.\d+)?)?$`)
 	reDate  = regexp.MustCompile(`^\d{4}(-\d\d(-\d\d)?)?([T ]\d\d:\d\d(:\d\d)?)?$`)
@@ -45,13 +47,19 @@ var settings = []setting{
 	{"Media", "no-tags", "", "", nil, "skip posts with these tags", "--tags-blacklist"},
 	{"Media", "filter", "", "", nil, "gallery-dl filter expression", ""},
 	{"Media", "names", "", "", nil, "file name pattern, e.g. {id}.{extension}", "--filename"},
-	{"Media", "replies", "off", "off on", nil, "also save replies to a post (X, Bluesky)", ""},
+	{"Media", "replies", "off", "off on", nil, "also save other people's replies to a post (X, Bluesky)", ""},
 	{"Media", "video", "auto", "auto on off", nil, "yt-dlp: auto for known video sites, on for any site", ""},
 	{"Media", "ugoira", "off", "off webm mp4 gif", nil, "convert Pixiv animations (needs ffmpeg)", ""},
 	{"Media", "metadata", "off", "off on", nil, "write a .json next to every file", ""},
 	{"Media", "info", "off", "off on", nil, "write gallery info to info.json", ""},
 	{"Media", "tag-files", "off", "off on", nil, "write tags to .txt files", ""},
 	{"Media", "pack", "off", "off zip cbz", nil, "pack media into an archive file", ""},
+
+	{"Feeds", "text-posts", "on", "on off", nil, "keep posts without media (X, Bluesky, Mastodon)", ""},
+	{"Feeds", "reposts", "off", "off on", nil, "keep what an account reposted", ""},
+	{"Feeds", "own-replies", "self", "self all none", nil, "an account's replies: self for its own threads only, all, none", ""},
+	{"Feeds", "quoted", "off", "off on", nil, "keep the posts a feed quotes (a single post always keeps them)", ""},
+	{"Feeds", "stop-after", "0", "", reNum, "stop after this many posts in a row you already have, 0 for never", ""},
 
 	{"Login", "browser", "auto", "", nil, "cookies from: auto, none, or a browser name", ""},
 	{"Login", "cookies", "", "", nil, "use a cookies.txt file instead", ""},
@@ -63,16 +71,17 @@ var settings = []setting{
 	{"Network", "proxy", "", "", nil, "e.g. socks5://127.0.0.1:1080", "--proxy"},
 	{"Network", "threads", "16", "", reNum, "page files at the same time", ""},
 	{"Network", "media-threads", "auto", "", regexp.MustCompile(`^(auto|\d+)$`), "media files at the same time, auto suits the site", ""},
-	{"Network", "speed", "", "", reSize, "media speed limit, e.g. 2M", "--limit-rate"},
+	{"Network", "speed", "", "", reRate, "media speed limit, e.g. 2M", "--limit-rate"},
 	{"Network", "retries", "4", "", reNum, "tries after a failed download", "--retries"},
 	{"Network", "timeout", "30", "", reNum, "seconds to wait for an answer", "--http-timeout"},
 	{"Network", "wait", "", "", reSecs, "seconds between media files, e.g. 1 or 2-5", "--sleep"},
-	{"Network", "wait-requests", "", "", reSecs, "seconds between gallery requests", "--sleep-request"},
+	{"Network", "wait-requests", "", "", reSecs, "seconds between gallery requests, 1.5 on X unless set", "--sleep-request"},
 	{"Network", "agent", "", "", nil, "browser name sent to sites", "--user-agent"},
 	{"Network", "ip", "auto", "auto 4 6", nil, "force IPv4 or IPv6", ""},
 	{"Network", "check-cert", "on", "on off", nil, "check HTTPS certificates", ""},
 
 	{"Other", "config", "on", "on off", nil, "use your gallery-dl config file, if any", ""},
+	{"Other", "ask", "on", "on off", nil, "ask what to keep when an X or Bluesky feed is entered", ""},
 	{"Other", "output", "normal", "quiet normal verbose", nil, "how much to print", ""},
 	{"Other", "extra", "", "", nil, "more gallery-dl options, as typed on its command line", ""},
 }
@@ -154,6 +163,12 @@ func (v values) set(key, val string) error {
 			return fmt.Errorf("unknown browser %q", val)
 		}
 	}
+	if key == "folder" && val != "" && val != s.def && !strings.HasPrefix(val, "~") {
+		// stays the same place when run from another folder
+		if abs, err := filepath.Abs(val); err == nil {
+			val = abs
+		}
+	}
 	if (key == "threads" || key == "media-threads") && val == "0" {
 		val = "1"
 	}
@@ -177,6 +192,16 @@ func (v values) engineArgs() []string {
 	var args []string
 	for _, s := range settings {
 		if val := v[s.key]; val != "" && s.flag != "" {
+			switch s.check {
+			case reSize, reRate: // gallery-dl ignores values like 50MB
+				parts := strings.Split(val, "-")
+				for i := range parts {
+					parts[i] = strconv.FormatInt(parseSize(parts[i]), 10)
+				}
+				val = strings.Join(parts, "-")
+			case reDate:
+				val = fullDate(val)
+			}
 			args = append(args, s.flag+"="+val)
 		}
 	}
@@ -185,12 +210,17 @@ func (v values) engineArgs() []string {
 		var exts []string
 		for _, e := range strings.FieldsFunc(strings.ToLower(t), func(r rune) bool { return r == ',' || r == ' ' }) {
 			e = strings.TrimPrefix(unsafeName.ReplaceAllString(e, ""), ".")
+			if e == "" {
+				continue
+			}
 			exts = append(exts, "'"+e+"'")
 			if e == "jpg" || e == "jpeg" {
 				exts = append(exts, "'jpg'", "'jpeg'", "'jpe'")
 			}
 		}
-		filters = append(filters, "extension in ("+strings.Join(exts, ", ")+",)")
+		if len(exts) > 0 {
+			filters = append(filters, "extension in ("+strings.Join(exts, ", ")+",)")
+		}
 	}
 	if f := v["filter"]; f != "" {
 		filters = append(filters, "("+f+")")
@@ -224,6 +254,22 @@ func (v values) engineArgs() []string {
 		args = append(args, "--verbose")
 	}
 	return append(args, splitArgs(v["extra"])...)
+}
+
+// fullDate completes a date given as a year or month, which gallery-dl would
+// take for a Unix timestamp.
+func fullDate(s string) string {
+	end := strings.IndexAny(s, "T ")
+	if end < 0 {
+		end = len(s)
+	}
+	switch end {
+	case 4:
+		return s[:4] + "-01-01" + s[4:]
+	case 7:
+		return s[:7] + "-01" + s[7:]
+	}
+	return s
 }
 
 // splitArgs splits a line like a shell would, as far as quotes go. Quotes

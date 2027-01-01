@@ -11,14 +11,18 @@ type siteRule struct {
 	hosts   string // space separated, subdomains included
 	shell   bool   // the page is empty without scripts, so show its posts
 	video   bool   // handled by yt-dlp
+	feed    string // settings to ask about when a feed is entered
+	single  string // part of the path that marks a single post
 	threads int    // media files at the same time, where the CDN allows it
 	page    func(u *url.URL) *url.URL
 }
 
 var siteRules = []siteRule{
-	{hosts: "x.com twitter.com", shell: true, threads: 12},
+	{hosts: "x.com twitter.com", shell: true, threads: 12, single: "/status/",
+		feed: "text-posts reposts own-replies quoted stop-after wait-requests"},
 	{hosts: "instagram.com", shell: true, threads: 6},
-	{hosts: "bsky.app", shell: true, threads: 12},
+	{hosts: "bsky.app", shell: true, threads: 12, single: "/post/",
+		feed: "text-posts reposts own-replies quoted stop-after"},
 	{hosts: "tiktok.com", shell: true, threads: 4},
 	{hosts: "facebook.com", shell: true, threads: 4},
 	{hosts: "threads.com threads.net", shell: true},
@@ -35,10 +39,9 @@ var siteRules = []siteRule{
 }
 
 func findRule(host string) siteRule {
-	host = strings.ToLower(host)
 	for _, r := range siteRules {
 		for _, h := range strings.Fields(r.hosts) {
-			if host == h || strings.HasSuffix(host, "."+h) {
+			if hostIs(host, h) {
 				return r
 			}
 		}
@@ -46,10 +49,35 @@ func findRule(host string) siteRule {
 	return siteRule{}
 }
 
+func hostIs(host, domain string) bool {
+	host = strings.ToLower(host)
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+var handle = regexp.MustCompile(`^@([A-Za-z0-9_.-]+)(?:@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+))?$`)
+
+// handleLink turns a user name into the address of its profile: @name on X,
+// @name.bsky.social on Bluesky, @name@server on Mastodon and the like. It
+// returns an empty string for anything else.
+func handleLink(s string) string {
+	m := handle.FindStringSubmatch(s)
+	switch {
+	case m == nil:
+		return ""
+	case m[2] != "":
+		return "https://" + m[2] + "/@" + m[1]
+	case strings.Contains(m[1], "."):
+		return "https://bsky.app/profile/" + m[1]
+	case strings.Contains(m[1], "-"):
+		return ""
+	}
+	return "https://x.com/" + m[1]
+}
+
 // oldReddit is Reddit's version that works without scripts and includes the
 // comments.
 func oldReddit(u *url.URL) *url.URL {
-	if !strings.HasSuffix(u.Hostname(), "reddit.com") || u.Hostname() == "old.reddit.com" {
+	if !hostIs(u.Hostname(), "reddit.com") || u.Hostname() == "old.reddit.com" {
 		return nil
 	}
 	v := *u

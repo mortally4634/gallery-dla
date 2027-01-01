@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -48,14 +49,72 @@ type netOptions struct {
 // address never reaches a DNS server or another proxy.
 type guard struct {
 	http.RoundTripper
-	tor bool
+	tor  bool
+	idle time.Duration // longest pause in the middle of a response
 }
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !g.tor && isOnion(r.URL.Hostname()) {
 		return nil, errOnion
 	}
-	return g.RoundTripper.RoundTrip(r)
+	if g.idle <= 0 {
+		return g.RoundTripper.RoundTrip(r)
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	resp, err := g.RoundTripper.RoundTrip(r.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	b := &body{ReadCloser: resp.Body, idle: g.idle, cancel: cancel}
+	b.timer = time.AfterFunc(g.idle, func() {
+		b.stalled.Store(true)
+		cancel()
+	})
+	resp.Body = b
+	return resp, nil
+}
+
+// body is a response that gives up when the site stops sending.
+type body struct {
+	io.ReadCloser
+	idle    time.Duration
+	timer   *time.Timer
+	stalled atomic.Bool
+	cancel  context.CancelFunc
+}
+
+func (b *body) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == nil {
+		b.timer.Reset(b.idle)
+		return n, nil
+	}
+	b.timer.Stop()
+	if err != io.EOF {
+		if b.stalled.Load() {
+			err = errors.New("the site stopped sending data")
+		}
+		err = &cutShort{err}
+	}
+	return n, err
+}
+
+func (b *body) Close() error {
+	b.timer.Stop()
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+// cutShort is a response that ended early. Asking again may help.
+type cutShort struct{ error }
+
+func (e *cutShort) Unwrap() error { return e.error }
+
+func isCutShort(err error) bool {
+	var e *cutShort
+	return errors.As(err, &e)
 }
 
 func newTransport(o netOptions) (http.RoundTripper, error) {
@@ -91,7 +150,7 @@ func newTransport(o netOptions) (http.RoundTripper, error) {
 		}
 		t.Proxy = http.ProxyURL(u)
 	}
-	return guard{t, o.tor != ""}, nil
+	return guard{t, o.tor != "", o.timeout}, nil
 }
 
 func isolation() string {

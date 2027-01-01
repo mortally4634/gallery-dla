@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 type app struct {
 	home  string
@@ -207,6 +207,9 @@ var reScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 // parseLink completes an address typed without https://.
 func parseLink(raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
+	if link := handleLink(raw); link != "" {
+		raw = link
+	}
 	if !strings.Contains(raw, "://") && (!reScheme.MatchString(raw) || regexp.MustCompile(`^[^/?#]+\.[^/?#]+:\d+`).MatchString(raw) || strings.HasPrefix(raw, "localhost:")) {
 		host, _, _ := strings.Cut(raw, "/")
 		if h, _, ok := strings.Cut(host, ":"); ok {
@@ -231,7 +234,7 @@ func parseLink(raw string) (*url.URL, error) {
 
 // saveDir creates a new folder for one save.
 func saveDir(root string, u *url.URL, now time.Time) (string, error) {
-	host := unsafeName.ReplaceAllString(strings.ToLower(u.Host), "_")
+	host := strings.Trim(unsafeName.ReplaceAllString(strings.ToLower(u.Host), "_"), ".")
 	name := strings.Trim(u.Path, "/")
 	if u.Opaque != "" {
 		host, name = u.Scheme, u.Opaque
@@ -294,6 +297,7 @@ type media struct {
 	posts    map[int]*post
 	logged   map[string]bool
 	none     bool
+	stopped  int64 // posts already saved before, if that ended the job
 	status   int
 	err      error
 }
@@ -334,6 +338,7 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 		}
 	}
 
+	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -480,6 +485,13 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 			URL: u.String(), Dir: filepath.Join(dir, "media"), Args: append(append([]string{}, v.engineArgs()...), extra...),
 			Threads: threads, Replies: v.on("replies"), JS: jsRuntime(), Store: st.dir, Refetch: v.on("refetch"),
 			Tor: useTor, Login: account, Cache: filepath.Join(a.vault.dir, "cache.sqlite3"),
+			Feed: map[string]string{}, StopAfter: v.num("stop-after"),
+		}
+		for _, key := range []string{"text-posts", "reposts", "own-replies", "quoted"} {
+			job.Feed[key] = v.get(key)
+			if _, ok := v[key]; ok {
+				job.Given = append(job.Given, key)
+			}
 		}
 		if v.get("browser") != "none" || v["cookies"] != "" {
 			job.Cookies = append([]cookie{}, all...)
@@ -487,7 +499,7 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 		if v.get("video") == "on" || v.get("video") == "auto" && rule.video {
 			job.Args = append(job.Args, "-o", "extractor.ytdl.enabled=true")
 		}
-		if rng := firstSet(v["posts"], v["range"]); strings.HasSuffix(host, "tiktok.com") && reNum.MatchString(rangeEnd(rng)) {
+		if rng := firstSet(v["posts"], v["range"]); hostIs(host, "tiktok.com") && reNum.MatchString(rangeEnd(rng)) {
 			// gallery-dl would list the whole profile before counting
 			job.Args = append(job.Args, "-o", "extractor.tiktok.tiktok-range=1-"+rangeEnd(rng))
 		}
@@ -524,10 +536,13 @@ func (a *app) save(ctx context.Context, raw string, v values, extra []string) in
 		a.ui.info("  the site redirects to a .onion address, switching to Tor")
 		v = v.clone()
 		v["tor"] = "always"
-		return a.save(context.WithoutCancel(ctx), raw, v, extra)
+		return a.save(parent, raw, v, extra)
 	}
 
 	interrupted := ctx.Err() != nil
+	if v.get("text-posts") == "off" {
+		m.dropTextPosts()
+	}
 	code := a.finish(d, dir, st, ps, page, pageErr, m, interrupted, rule.shell)
 	halt()
 	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell, time.Since(start), v)
@@ -555,6 +570,7 @@ func rangeEnd(s string) string {
 func (a *app) mediaEvent(m *media, ev *event, v values) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	ev.Path = shortWindowsPath(ev.Path)
 	switch ev.Type {
 	case "extractor":
 		m.category = ev.Category
@@ -576,6 +592,11 @@ func (a *app) mediaEvent(m *media, ev *event, v values) {
 	case "fail":
 		delete(m.active, ev.ID)
 		m.failed = append(m.failed, failInfo{cleanURL(ev.URL), "download failed"})
+		if p := m.posts[ev.PostID]; p != nil {
+			p.failed = true
+		}
+	case "stopped":
+		m.stopped = ev.N
 	case "log":
 		if m.logged[ev.Msg] {
 			return
@@ -587,6 +608,27 @@ func (a *app) mediaEvent(m *media, ev *event, v values) {
 		}
 	case "done":
 		m.status = ev.Status
+	}
+}
+
+// shortWindowsPath undoes the form gallery-dl uses for long Windows paths.
+func shortWindowsPath(p string) string {
+	if rest, ok := strings.CutPrefix(p, `\\?\UNC\`); ok {
+		return `\\` + rest
+	}
+	return strings.TrimPrefix(p, `\\?\`)
+}
+
+// dropTextPosts removes posts that have no media.
+func (m *media) dropTextPosts() {
+	keep := map[int]bool{}
+	for _, ev := range m.files {
+		keep[ev.PostID] = true
+	}
+	for id, p := range m.posts {
+		if !keep[id] && !p.failed {
+			delete(m.posts, id)
+		}
 	}
 }
 
@@ -717,7 +759,9 @@ func (a *app) showPosts(d *details, dir string, page *pageResult, m *media, info
 		}
 		name = "index.html"
 		d.Open = name
-		if len(posts) == 1 || d.Title == "" {
+		if p := feedOwner(posts); p != nil && !mentions(d.Title, p) {
+			d.Title, d.Author = p.name(), p.Author
+		} else if len(posts) == 1 || d.Title == "" {
 			// a shell's title is usually only the site's name
 			if d.Title = squeeze(first.Title); d.Title == "" {
 				d.Title = shorten(squeeze(plainText(first.Text)), 100)
@@ -738,6 +782,36 @@ func (a *app) showPosts(d *details, dir string, page *pageResult, m *media, info
 			d.Files = append(d.Files, fileInfo{Path: name, Size: size, SHA256: sha})
 		}
 	}
+}
+
+// feedOwner returns a post by the account that wrote most of a feed. The rest
+// are quotes, reposts and replies.
+func feedOwner(posts []*post) *post {
+	if len(posts) < 2 {
+		return nil
+	}
+	count := map[string]int{}
+	for _, p := range posts {
+		who := p.Author + "\n" + p.Handle
+		if count[who]++; p.Author != "" && count[who]*2 > len(posts) {
+			return p
+		}
+	}
+	return nil
+}
+
+func (p *post) name() string {
+	if p.Handle == "" || p.Handle == p.Author {
+		return p.Author
+	}
+	return fmt.Sprintf("%s (@%s)", p.Author, p.Handle)
+}
+
+// mentions reports whether a page's title already names a post's author.
+func mentions(title string, p *post) bool {
+	title = strings.ToLower(title)
+	return strings.Contains(title, strings.ToLower(p.Author)) ||
+		p.Handle != "" && strings.Contains(title, strings.ToLower(p.Handle))
 }
 
 func (a *app) report(d *details, dir string, ps *pageSaver, page *pageResult, pageErr error,
@@ -771,7 +845,7 @@ func (a *app) report(d *details, dir string, ps *pageSaver, page *pageResult, pa
 
 	if d.Title != "" {
 		line := "  " + u.bold(printable(shorten(d.Title, 80)))
-		if d.Author != "" {
+		if d.Author != "" && !strings.HasPrefix(d.Title, d.Author) {
 			line += u.dim(" by " + printable(shorten(d.Author, 40)))
 		}
 		u.info("%s", line)
@@ -820,6 +894,9 @@ func (a *app) report(d *details, dir string, ps *pageSaver, page *pageResult, pa
 			line += u.yellow(fmt.Sprintf(", %d failed", len(m.failed)))
 		}
 		u.info("%s", line)
+	}
+	if m.stopped > 0 {
+		u.info("%s", u.dim(fmt.Sprintf("  stopped early: the last %s were already saved before", plural(int(m.stopped), "post"))))
 	}
 	if len(m.posts) > 0 && strings.HasPrefix(d.Open, "index") {
 		u.info("  posts   %d", len(m.posts))
@@ -925,9 +1002,9 @@ func (a *app) verify(dir string) int {
 		})
 	}
 	if bad.Load() > 0 {
-		a.ui.print(fmt.Sprintf("  %d of %d files in %d saves are damaged", bad.Load(), files.Load(), len(saves)))
+		a.ui.print(fmt.Sprintf("  %d of %s in %s are damaged", bad.Load(), plural(int(files.Load()), "file"), plural(len(saves), "save")))
 		return exitFailed
 	}
-	a.ui.print(fmt.Sprintf("  %s %d files in %d saves match their checksums", a.ui.green("ok"), files.Load(), len(saves)))
+	a.ui.print(fmt.Sprintf("  %s %s in %s match their checksums", a.ui.green("ok"), plural(int(files.Load()), "file"), plural(len(saves), "save")))
 	return exitOK
 }

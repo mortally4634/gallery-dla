@@ -94,6 +94,18 @@ func (p *pageSaver) headers(accept string) http.Header {
 // save fetches addr. A page is stored with everything it shows, any other
 // kind of file as it is.
 func (p *pageSaver) save(addr string) (*pageResult, error) {
+	for try := 0; ; try++ {
+		res, err := p.saveOnce(addr)
+		if !isCutShort(err) || try >= min(p.opts.retries, 2) || p.ctx.Err() != nil {
+			return res, err
+		}
+		p.order = nil
+		p.done.Store(0)
+		p.total.Store(0)
+	}
+}
+
+func (p *pageSaver) saveOnce(addr string) (*pageResult, error) {
 	h := p.headers("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	h.Set("Upgrade-Insecure-Requests", "1")
 	resp, err := get(p.ctx, p.client, addr, h, p.opts.retries)
@@ -207,6 +219,16 @@ func (p *pageSaver) fetch(addr string, stylesheet bool) *resource {
 }
 
 func (p *pageSaver) download(r *resource) {
+	for try := 0; ; try++ {
+		p.downloadOnce(r)
+		if !isCutShort(r.err) || try >= min(p.opts.retries, 2) || p.ctx.Err() != nil {
+			return
+		}
+		r.err, r.size = nil, 0
+	}
+}
+
+func (p *pageSaver) downloadOnce(r *resource) {
 	h := p.headers("*/*")
 	u, _ := url.Parse(r.url)
 	if sameOrigin(u, p.final) {

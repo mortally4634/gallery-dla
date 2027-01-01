@@ -37,6 +37,7 @@ var plainFlags = strings.Fields(`-g --get-urls -G --resolve-urls -j --dump-json 
 type invocation struct {
 	links []string
 	vals  values
+	given []string // settings named on the command line, defaults included
 	extra []string // passed on to gallery-dl
 	plain bool
 	help  bool
@@ -71,7 +72,12 @@ func run(args []string) int {
 		}
 		return exitOK
 	case "list", "verify", "prune":
-		return a.command(args[0], strings.Join(args[1:], " "), values{})
+		inv, err := parseArgs(args[1:])
+		if err != nil {
+			a.ui.fail("%v", err)
+			return exitFailed
+		}
+		return a.command(args[0], strings.Join(inv.links, " "), inv.vals)
 	}
 
 	inv, err := parseArgs(args)
@@ -169,8 +175,10 @@ func (a *app) plain(args []string) int {
 		return exitFailed
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	signal.Ignore(os.Interrupt) // gallery-dl handles it
-	defer signal.Reset(os.Interrupt)
+	// Ctrl-C is for gallery-dl. Ignoring it here would be inherited.
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt)
+	defer signal.Stop(ch)
 	if err := cmd.Run(); err != nil {
 		if cmd.ProcessState != nil {
 			return cmd.ProcessState.ExitCode()
@@ -184,6 +192,10 @@ func (a *app) plain(args []string) int {
 // parseArgs sorts a command line into links, settings and gallery-dl options.
 func parseArgs(args []string) (*invocation, error) {
 	inv := &invocation{vals: values{}}
+	set := func(key, val string) error {
+		inv.given = append(inv.given, key)
+		return inv.vals.set(key, val)
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -226,16 +238,16 @@ func parseArgs(args []string) (*invocation, error) {
 			inv.about = true
 			continue
 		case "-q", "--quiet":
-			inv.vals["output"] = "quiet"
+			set("output", "quiet")
 			continue
 		case "-v", "--verbose":
-			inv.vals["output"] = "verbose"
+			set("output", "verbose")
 			continue
 		case "--no-check-certificate":
-			inv.vals["check-cert"] = "off"
+			set("check-cert", "off")
 			continue
 		case "-4", "--force-ipv4", "-6", "--force-ipv6":
-			inv.vals["ip"] = name[len(name)-1:]
+			set("ip", name[len(name)-1:])
 			continue
 		case "-i", "--input-file":
 			if err := next(); err != nil {
@@ -262,7 +274,7 @@ func parseArgs(args []string) (*invocation, error) {
 			if err := next(); err != nil {
 				return nil, err
 			}
-			if err := inv.vals.set(key, val); err != nil {
+			if err := set(key, val); err != nil {
 				return nil, err
 			}
 			continue
@@ -348,13 +360,26 @@ func quoteArg(s, goos string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// over returns base with the options of this command line on top.
+func (inv *invocation) over(base values) values {
+	merged := base.clone()
+	for _, key := range inv.given {
+		if val, ok := inv.vals[key]; ok {
+			merged[key] = val
+		} else {
+			delete(merged, key)
+		}
+	}
+	return merged
+}
+
 // commandLine spells out a save as one command. Logins are left out, they
 // are read from .credentials.
 func commandLine(self, goos string, inv *invocation) string {
 	parts := []string{self}
 	for _, s := range settings {
 		val, ok := inv.vals[s.key]
-		if !ok || s.key == "username" || s.key == "password" {
+		if !ok || s.key == "username" || s.key == "password" || s.key == "ask" {
 			continue
 		}
 		parts = append(parts, "--"+s.key, quoteArg(val, goos))
@@ -374,7 +399,7 @@ func usage() string {
 	fmt.Fprintf(&b, `gallery-dla %s: save web pages and their media
 
   %s                    ask for links and options
-  %s [OPTIONS] LINK...  save right away
+  %s [OPTIONS] LINK...  save right away (@name works for X profiles)
   %s setup              download what is needed (--yes: without asking)
   %s login SITE         remember a user name and password
   %s list               show all saves
