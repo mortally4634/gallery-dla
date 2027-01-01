@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.3.0"
+const version = "1.3.1"
 
 type app struct {
 	home  string
@@ -549,7 +549,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	}
 	newSaver := func() *pageSaver {
 		return &pageSaver{
-			ctx: ctx, client: &http.Client{Transport: transport, Jar: newJar(own)}, store: st, dir: dir,
+			ctx: ctx, client: &http.Client{Transport: cookieTransport{transport, newJar(own)}}, store: st, dir: dir,
 			opts: pageOptions{
 				htmlOptions: htmlOptions{scripts: v.on("scripts"), linked: v.on("linked")},
 				retries:     v.num("retries"), maxFile: parseSize(v.get("page-max")),

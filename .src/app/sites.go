@@ -27,6 +27,7 @@ var siteRules = []siteRule{
 	{hosts: "tiktok.com", shell: true, login: "sessionid", threads: 4},
 	{hosts: "facebook.com", shell: true, login: "c_user", threads: 4},
 	{hosts: "threads.com threads.net", shell: true, login: "sessionid"},
+	{hosts: "patreon.com", shell: true, login: "session_id", threads: 4},
 	{hosts: "pinterest.com pin.it", shell: true, threads: 12},
 	{hosts: "reddit.com redd.it", shell: true, login: "reddit_session", threads: 8, page: oldReddit},
 	{hosts: "tumblr.com", threads: 12},

@@ -152,6 +152,37 @@ class TestDescribe(unittest.TestCase):
         self.assertEqual((post["id"], post["reply"]), ("abc", "xyz"))
 
 
+class TestPatreon(unittest.TestCase):
+
+    def test_campaign_id(self):
+        """Creators are found without loading the web page"""
+        from gallery_dl.extractor import patreon, twitter
+        cls = patreon.PatreonCreatorExtractor
+        with mock.patch.object(cls, "_get_campaign_id",
+                               lambda *args: "from page"), \
+                mock.patch.object(twitter.TwitterExtractor, "filename_fmt"):
+            gdla_sites.patch()
+            extr = extractor.find("https://www.patreon.com/cw/Some_One")
+            reply = {"data": [
+                {"id": "1", "attributes": {"vanity": "other"}},
+                {"id": "2", "attributes": {"vanity": "some_one"}}]}
+            asked = []
+
+            def request(url, **kwargs):
+                asked.append(url)
+                return reply
+            extr.request_json = request
+            find = extr._get_campaign_id
+            self.assertEqual(find("Some_One", {}), "2")
+            self.assertIn("filter[vanity]=Some_One&", asked[0])
+            self.assertEqual(find("unknown", {}), "from page")
+            self.assertEqual(find("id:5", {}), "from page")
+            self.assertEqual(find(None, {"u": "7"}), "from page")
+            self.assertEqual(len(asked), 2)
+            reply.clear()
+            self.assertEqual(find("Some_One", {}), "from page")
+
+
 class TestCookies(unittest.TestCase):
 
     @unittest.skipIf(sys.platform in ("win32", "darwin"), "Linux only")

@@ -75,6 +75,8 @@ Any link works. On top of that:
   Pinterest, Tumblr, Weibo and VK show nothing without scripts, so you get a
   readable page made from the posts themselves, including text-only ones.
   Several of them need you to be logged in.
+- **Patreon:** creators and posts your account can see. Needs you to be logged
+  in with your browser.
 - **Telegram:** public channels, without the app.
 - **Lemmy:** posts, communities and users.
 - **Video sites:** YouTube, Twitch, SoundCloud and others through yt-dlp.

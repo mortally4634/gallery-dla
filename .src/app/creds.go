@@ -181,3 +181,34 @@ func newJar(cookies []cookie) http.CookieJar {
 	}
 	return jar
 }
+
+// cookieTransport sends cookies the way browsers do. Go's own client removes
+// characters like quotes from them, which can break a login.
+type cookieTransport struct {
+	http.RoundTripper
+	jar http.CookieJar
+}
+
+func (t cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	var parts []string
+	for _, c := range t.jar.Cookies(req.URL) {
+		value := c.Value
+		if c.Quoted {
+			value = `"` + value + `"`
+		}
+		if !strings.ContainsFunc(c.Name+value, func(r rune) bool { return r < ' ' || r == 0x7f || r == ';' }) {
+			parts = append(parts, c.Name+"="+value)
+		}
+	}
+	if len(parts) > 0 {
+		req = req.Clone(req.Context()) // the client must not pass them on to other sites
+		req.Header.Set("Cookie", strings.Join(parts, "; "))
+	}
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil {
+		if set := resp.Cookies(); len(set) > 0 {
+			t.jar.SetCookies(req.URL, set)
+		}
+	}
+	return resp, err
+}

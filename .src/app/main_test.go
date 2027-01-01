@@ -1336,3 +1336,34 @@ func TestNeedsLogin(t *testing.T) {
 		}
 	}
 }
+
+// Cookies arrive as the browser has them, and only at their own site.
+func TestCookieTransport(t *testing.T) {
+	var got []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, "other "+r.Header.Get("Cookie"))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Cookie"))
+		switch r.URL.Path {
+		case "/a":
+			w.Header().Add("Set-Cookie", `new="q v"; Path=/`)
+			http.Redirect(w, r, "/b", http.StatusFound)
+		case "/b":
+			http.Redirect(w, r, strings.Replace(other.URL, "127.0.0.1", "localhost", 1), http.StatusFound)
+		}
+	}))
+	defer srv.Close()
+	jar := newJar([]cookie{{Name: "g_state", Value: `{"i_l":0,"x":"y"}`, Domain: "127.0.0.1", Path: "/"},
+		{Name: "bad", Value: "a\r\nX-Evil: 1", Domain: "127.0.0.1", Path: "/"}})
+	resp, err := (&http.Client{Transport: cookieTransport{http.DefaultTransport, jar}}).Get(srv.URL + "/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	want := []string{`g_state={"i_l":0,"x":"y"}`, `g_state={"i_l":0,"x":"y"}; new="q v"`, "other "}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}

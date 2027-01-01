@@ -115,10 +115,34 @@ def tune(extr, opts):
 
 
 def patch():
-    """Name X's files after the post and X's own name for the file"""
-    from gallery_dl.extractor import twitter
+    """Adjust site modules"""
+    from gallery_dl.extractor import twitter, patreon
+
+    # name X's files after the post and X's own name for the file
     twitter.TwitterExtractor.filename_fmt = \
         "{tweet_id}_{filename|num}.{extension}"
+
+    # Patreon shows a browser check on its web pages. gallery-dl only needs
+    # them to find a creator's ID, which the API it uses for posts has too.
+    from_page = patreon.PatreonCreatorExtractor._get_campaign_id
+
+    def campaign_id(self, creator, params):
+        if creator and not creator.startswith("id:") and not (
+                params.keys() & {"c", "campaign_id", "u"}):
+            url = (f"{self.root}/api/campaigns?filter[vanity]="
+                   f"{text.escape(text.unquote(creator))}"
+                   "&fields[campaign]=vanity&json-api-version=1.0")
+            try:
+                for item in self.request_json(url)["data"]:
+                    vanity = item["attributes"].get("vanity") or ""
+                    if vanity.lower() == text.unquote(creator).lower():
+                        return item["id"]
+            except Exception as exc:
+                self.log.debug("%s: %s", exc.__class__.__name__, exc)
+        return from_page(self, creator, params)
+
+    from gallery_dl import text
+    patreon.PatreonCreatorExtractor._get_campaign_id = campaign_id
 
 
 LINKS = {
@@ -137,7 +161,7 @@ TEXT = ("content", "selftext", "body", "text_raw", "text", "caption",
         "description", "desc", "summary")
 AVATAR = ("profile_image", "avatar", "avatarUrl", "avatar_url",
           "profile_image_url", "profile_pic_url", "avatar_hd",
-          "avatarLarger", "avatarMedium", "avatarThumb")
+          "avatarLarger", "avatarMedium", "avatarThumb", "image_url")
 ID = ("tweet_id", "post_id", "post_shortcode", "shortcode", "id",
       "gallery_id", "media_id")
 STATS = {
