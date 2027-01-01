@@ -387,6 +387,7 @@ func testApp(t *testing.T) *app {
 	src, _ := filepath.Abs("..")
 	t.Setenv("GALLERY_DLA_SRC", src)
 	home := t.TempDir()
+	t.Chdir(home) // where the program is, so saves go to Archive/
 	a := &app{home: home, ui: &ui{quiet: true}, vault: vault{filepath.Join(home, ".credentials")}}
 	t.Cleanup(a.close)
 	return a
@@ -600,7 +601,7 @@ func TestEngineArgs(t *testing.T) {
 func TestFolderSetting(t *testing.T) {
 	t.Chdir(t.TempDir())
 	wd, _ := os.Getwd()
-	for in, want := range map[string]string{"saves": filepath.Join(wd, "saves"), "~/x": "~/x", "Archive": "Archive"} {
+	for in, want := range map[string]string{"saves": filepath.Join(wd, "saves"), "~/x": "~/x", ".": "."} {
 		v := values{}
 		v.set("folder", in)
 		if got := v.get("folder"); got != want {
@@ -1058,7 +1059,7 @@ func TestIndexLeavesOtherPagesAlone(t *testing.T) {
 	root := t.TempDir()
 	mine := filepath.Join(root, "index.html")
 	os.WriteFile(mine, []byte("my own page"), 0o644)
-	if _, err := writeIndex(root); err == nil {
+	if _, err := writeIndex(root, &store{filepath.Join(root, ".store")}); err == nil {
 		t.Error("no error")
 	}
 	if b, _ := os.ReadFile(mine); string(b) != "my own page" {
@@ -1066,7 +1067,7 @@ func TestIndexLeavesOtherPagesAlone(t *testing.T) {
 	}
 	os.Remove(mine)
 	for i := 0; i < 2; i++ {
-		if _, err := writeIndex(root); err != nil {
+		if _, err := writeIndex(root, &store{filepath.Join(root, ".store")}); err != nil {
 			t.Error(err)
 		}
 	}
@@ -1365,5 +1366,56 @@ func TestCookieTransport(t *testing.T) {
 	want := []string{`g_state={"i_l":0,"x":"y"}`, `g_state={"i_l":0,"x":"y"}; new="q v"`, "other "}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// Saves go to the current folder and share what was downloaded before.
+func TestSavesToCurrentFolder(t *testing.T) {
+	downloads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloads++
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write([]byte("\xff\xd8\xffpicture"))
+	}))
+	defer srv.Close()
+	a := testApp(t)
+	save := func(v values) {
+		t.Helper()
+		v["browser"], v["mode"] = "none", "media"
+		if code := a.save(context.Background(), srv.URL+"/pic.jpg", v, nil); code != exitOK {
+			t.Fatalf("exit %d", code)
+		}
+	}
+	one, two := t.TempDir(), t.TempDir()
+	t.Chdir(one)
+	save(values{})
+	if got := findSaves(one); len(got) != 1 || fileSize(filepath.Join(one, "index.html")) < 0 {
+		t.Errorf("one: %v", got)
+	}
+	if fileSize(filepath.Join(one, ".store")) >= 0 {
+		t.Error("a store in the user's folder")
+	}
+	// deleted saves can be restored without the site
+	os.RemoveAll(one)
+	before := downloads
+	t.Chdir(two)
+	save(values{})
+	if len(findSaves(two)) != 1 || downloads != before {
+		t.Errorf("%d downloads after %d", downloads, before)
+	}
+	if a.verify(two) != exitOK {
+		t.Error("verify")
+	}
+	if left, _ := filepath.Glob(filepath.Join(two, ".*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	if n, _ := a.store(two).prune(); n != 0 {
+		t.Errorf("%d files in use were removed", n)
+	}
+	// a chosen folder still wins, and one with its own store keeps it
+	three := t.TempDir()
+	os.Mkdir(filepath.Join(three, ".store"), 0o755)
+	if got := a.store(a.folder(values{"folder": three})).dir; got != filepath.Join(three, ".store") {
+		t.Error(got)
 	}
 }

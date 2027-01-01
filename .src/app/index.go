@@ -167,7 +167,7 @@ const indexMark = `<meta name="generator" content="gallery-dla">`
 
 // writeIndex updates the page listing everything in an archive folder and
 // returns its path. An index.html made by something else is left alone.
-func writeIndex(root string) (string, error) {
+func writeIndex(root string, st *store) (string, error) {
 	dest := filepath.Join(root, "index.html")
 	if b, err := os.ReadFile(dest); err == nil && !strings.Contains(string(b[:min(len(b), 1000)]), indexMark) {
 		return "", fmt.Errorf("%s was not made by gallery-dla", dest)
@@ -176,7 +176,7 @@ func writeIndex(root string) (string, error) {
 	sortSaves(files)
 
 	// reading every details.json again would be slow in a large archive
-	cacheFile := filepath.Join(root, ".store", "index.json")
+	cacheFile := filepath.Join(st.dir, "index-"+hashString(root)[:12]+".json")
 	old, entries := map[string]indexEntry{}, map[string]indexEntry{}
 	readJSON(cacheFile, &old)
 	var order []string // pages, latest save first

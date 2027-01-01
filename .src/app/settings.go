@@ -30,7 +30,7 @@ var (
 
 var settings = []setting{
 	{"Saving", "mode", "full", "full page media", nil, "full: page and media, page: page only, media: media only", ""},
-	{"Saving", "folder", "Archive", "", nil, "where saves go", ""},
+	{"Saving", "folder", ".", "", nil, "where saves go, normally the current folder", ""},
 	{"Saving", "scripts", "off", "off on", nil, "keep JavaScript in the offline copy", ""},
 	{"Saving", "linked", "off", "off on", nil, "also save images, videos, PDFs... the page links to", ""},
 	{"Saving", "page-max", "", "", reSize, "skip page files larger than this, e.g. 50M", ""},

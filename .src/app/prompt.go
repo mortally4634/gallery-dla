@@ -154,7 +154,7 @@ func (a *app) prompt() int {
 	if browser != "none" && v["cookies"] == "" {
 		a.browserCookies(browser, false) // ready by the time a link is typed
 	}
-	u.print(u.bold("gallery-dla") + u.dim(fmt.Sprintf("  saves to %s, cookies from %s", a.shortPath(a.folder(v)), browser)))
+	u.print(u.bold("gallery-dla") + u.dim(fmt.Sprintf("  saves to %s, cookies from %s", a.folder(v), browser)))
 	u.print(u.dim("Paste one or more links. Other commands: options, login, list, open, help, quit"))
 
 	code := exitOK
@@ -204,7 +204,8 @@ func (a *app) prompt() int {
 			continue
 		case "open":
 			if rest == "all" {
-				if index, err := writeIndex(a.folder(v)); err != nil {
+				dir := a.folder(v)
+				if index, err := writeIndex(dir, a.store(dir)); err != nil {
 					u.fail("%v", err)
 				} else {
 					a.openFile(index)
@@ -513,9 +514,10 @@ func (a *app) command(name, arg string, v values) int {
 		}
 		return a.verify(dir)
 	case "prune":
-		n, freed := (&store{filepath.Join(dir, ".store")}).prune()
+		st := a.store(dir)
+		n, freed := st.prune()
 		if fileSize(filepath.Join(dir, "index.html")) >= 0 {
-			writeIndex(dir) // without the deleted saves
+			writeIndex(dir, st) // without the deleted saves
 		}
 		a.ui.print(fmt.Sprintf("  removed %d files, freed %s", n, formatBytes(freed)))
 	case "list":

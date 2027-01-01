@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.3.1"
+const version = "1.4.0"
 
 type app struct {
 	home  string
@@ -363,15 +363,65 @@ func saveDir(root string, u *url.URL, now time.Time) (string, error) {
 	}
 }
 
+// folder is where saves go: the current folder unless the user chose one.
+// Next to the program itself they get a folder of their own.
 func (a *app) folder(v values) string {
 	f := expandHome(v.get("folder"))
-	if v["folder"] == "" && fileSize(filepath.Join(a.home, f)) < 0 && fileSize(filepath.Join(a.home, "archive")) >= 0 {
-		f = "archive" // from before version 1.2
+	if f == "." {
+		wd, err := os.Getwd()
+		if err != nil || sameFile(wd, a.home) {
+			return a.ownFolder()
+		}
+		return wd
 	}
 	if !filepath.IsAbs(f) {
 		f = filepath.Join(a.home, f)
 	}
 	return f
+}
+
+// ownFolder is the archive next to the program.
+func (a *app) ownFolder() string {
+	dir := filepath.Join(a.home, "Archive")
+	if old := filepath.Join(a.home, "archive"); fileSize(dir) < 0 && fileSize(old) >= 0 {
+		return old // from before version 1.2
+	}
+	return dir
+}
+
+func sameFile(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
+// store returns the store for an archive folder. Folders share the one next
+// to the program, so nothing is downloaded twice. Hard links do not work
+// across drives, so a folder on another one gets its own.
+func (a *app) store(root string) *store {
+	own := &store{filepath.Join(root, ".store")}
+	if fileSize(own.dir) >= 0 {
+		return own
+	}
+	shared := &store{filepath.Join(a.ownFolder(), ".store")}
+	if os.MkdirAll(shared.dir, 0o755) != nil {
+		return own
+	}
+	f, err := os.CreateTemp(shared.dir, ".link-*")
+	if err != nil {
+		return own
+	}
+	f.Close()
+	defer os.Remove(f.Name())
+	test := filepath.Join(root, filepath.Base(f.Name()))
+	if os.Link(f.Name(), test) != nil {
+		return own
+	}
+	os.Remove(test)
+	return shared
 }
 
 func expandHome(p string) string {
@@ -516,12 +566,13 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	}
 
 	now := time.Now()
-	dir, err := saveDir(a.folder(v), u, now)
+	root := a.folder(v)
+	dir, err := saveDir(root, u, now)
 	if err != nil {
 		a.ui.fail("could not create the save folder: %v", err)
 		return exitFailed
 	}
-	st := &store{filepath.Join(a.folder(v), ".store")}
+	st := a.store(root)
 	d := &details{
 		URL: cleanURL(u.String()), SavedAt: now.Format(time.RFC3339), Mode: mode,
 		Tor: useTor, Cookies: len(own) > 0, Program: "gallery-dla " + version,
@@ -688,7 +739,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 			return again
 		}
 		os.Rename(file+".old", file)
-		writeIndex(a.folder(v))
+		writeIndex(root, st)
 		if again == exitFailed {
 			a.ui.info("  the first try is kept in %s", a.shortPath(dir))
 			return code
@@ -697,7 +748,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	}
 	if code != exitFailed {
 		// a folder with an index.html of its own keeps it
-		writeIndex(a.folder(v))
+		writeIndex(root, st)
 	}
 	halt()
 	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell && !wantsLogin, time.Since(start), v)
@@ -1051,7 +1102,7 @@ func (a *app) report(d *details, dir string, ps *pageSaver, page *pageResult, pa
 
 	u := a.ui
 	if pageErr != nil && !interrupted {
-		if code == exitOK {
+		if code != exitFailed {
 			u.info("%s", u.dim("  the page itself was not saved: "+explain(pageErr)))
 		} else {
 			u.fail("page: %s", explain(pageErr))
