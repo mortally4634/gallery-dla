@@ -1,0 +1,168 @@
+{
+  "python": {
+    "linux/amd64": {
+      "name": "Python 3.13.18",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "size": 31647691,
+      "sha256": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"
+    },
+    "linux/arm64": {
+      "name": "Python 3.13.18",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "size": 27388148,
+      "sha256": "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d"
+    },
+    "darwin/arm64": {
+      "name": "Python 3.13.18",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "size": 22986874,
+      "sha256": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
+    },
+    "darwin/amd64": {
+      "name": "Python 3.13.18",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+      "size": 22515558,
+      "sha256": "f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0"
+    },
+    "windows/amd64": {
+      "name": "Python 3.13.18",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "size": 22419587,
+      "sha256": "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932"
+    },
+    "windows/arm64": {
+      "name": "Python 3.13.18",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "size": 21409127,
+      "sha256": "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db"
+    }
+  },
+  "packages": [
+    {
+      "name": "requests 2.34.2",
+      "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+      "size": 73075,
+      "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"
+    },
+    {
+      "name": "urllib3 2.8.1",
+      "url": "https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl",
+      "size": 137362,
+      "sha256": "12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435"
+    },
+    {
+      "name": "certifi 2026.11.20",
+      "url": "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+      "size": 127913,
+      "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+    },
+    {
+      "name": "idna 3.22",
+      "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+      "size": 70668,
+      "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+    },
+    {
+      "name": "charset-normalizer 3.5.3",
+      "url": "https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl",
+      "size": 68878,
+      "sha256": "96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132"
+    },
+    {
+      "name": "PySocks 1.7.1",
+      "url": "https://files.pythonhosted.org/packages/a2/4b/52123768624ae28d84c97515dd96c9958888e8c2d8f122074e31e2be878c/PySocks-1.7.1-py27-none-any.whl",
+      "size": 16726,
+      "sha256": "08e69f092cc6dbe92a0fdd16eeb9b9ffbc13cadfe5ca4c7bd92ffb078b293299"
+    }
+  ],
+  "yt-dlp": [
+    {
+      "name": "yt-dlp 2026.12.12",
+      "url": "https://files.pythonhosted.org/packages/c8/b0/648ddb4e9c0a03af66f85e363f8034def1ca281c48e73118238e00676299/yt_dlp-2026.12.12-py3-none-any.whl",
+      "size": 3201786,
+      "sha256": "76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974"
+    },
+    {
+      "name": "yt-dlp-ejs 0.9.0",
+      "url": "https://files.pythonhosted.org/packages/96/5b/283da7401a1450e3da44781dc95c6877ffb66769094e4cccf2a3f5443a66/yt_dlp_ejs-0.9.0-py3-none-any.whl",
+      "size": 48415,
+      "sha256": "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b"
+    }
+  ],
+  "deno": {
+    "linux/amd64": {
+      "name": "Deno 2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip",
+      "size": 43006120,
+      "sha256": "8ce63c0f2940d01c56d01c24669876398f2308ace98791f0648e882e09cb2b63"
+    },
+    "linux/arm64": {
+      "name": "Deno 2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-unknown-linux-gnu.zip",
+      "size": 40843093,
+      "sha256": "1bd35139f9c0834e9b79d251584109cbe645954262f6378de313dae527d98e2c"
+    },
+    "darwin/arm64": {
+      "name": "Deno 2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-apple-darwin.zip",
+      "size": 39611127,
+      "sha256": "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85"
+    },
+    "darwin/amd64": {
+      "name": "Deno 2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-apple-darwin.zip",
+      "size": 44117220,
+      "sha256": "23cf3f22b41bed39eb3b417f75420125241a6813f82d2e13c582b3d7da54f26c"
+    },
+    "windows/amd64": {
+      "name": "Deno 2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip",
+      "size": 44231544,
+      "sha256": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d"
+    },
+    "windows/arm64": {
+      "name": "Deno 2.9.10",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-pc-windows-msvc.zip",
+      "size": 41973695,
+      "sha256": "e596785f62cff5b634258f31b09bb13dc4ed5d545e8a6daad387d48821ca009f"
+    }
+  },
+  "tor": {
+    "linux/amd64": {
+      "name": "Tor 16.0.4",
+      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-linux-x86_64-16.0.4.tar.gz",
+      "size": 33873831,
+      "sha256": "a5ac5838df392c793e98170ff86b4de01d85e9ac11a6471e5c8b6b60c83fc6c7"
+    },
+    "linux/arm64": {
+      "name": "Tor 16.0.4",
+      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-linux-aarch64-16.0.4.tar.gz",
+      "size": 33545090,
+      "sha256": "e0d3c391e5e94a9052e2a88c3d37548923b6f4a1b6011645d399a0ee7932ce98"
+    },
+    "darwin/arm64": {
+      "name": "Tor 16.0.4",
+      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-macos-aarch64-16.0.4.tar.gz",
+      "size": 19130658,
+      "sha256": "cad68d130daeaa24a10a6dd3c42174f5c20cbc0a91e84a9e0a88422fafebf0c8"
+    },
+    "darwin/amd64": {
+      "name": "Tor 16.0.4",
+      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-macos-x86_64-16.0.4.tar.gz",
+      "size": 19676711,
+      "sha256": "ef8d2b4e251b4649816caccac4b1006c0b44aa1d61ee7f08f3e10bb7724a6fd0"
+    },
+    "windows/amd64": {
+      "name": "Tor 16.0.4",
+      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-windows-x86_64-16.0.4.tar.gz",
+      "size": 23887396,
+      "sha256": "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9"
+    },
+    "windows/arm64": {
+      "name": "Tor 16.0.4",
+      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-windows-x86_64-16.0.4.tar.gz",
+      "size": 23887396,
+      "sha256": "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9"
+    }
+  }
+}

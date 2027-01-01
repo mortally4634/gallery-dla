@@ -1,0 +1,933 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const version = "1.0.0"
+
+type app struct {
+	home  string
+	ui    *ui
+	eng   engine
+	tor   torProcess
+	vault vault
+
+	mu      sync.Mutex
+	warm    *standby
+	warming chan struct{}
+	cookies map[string]*cookieLoad
+}
+
+type cookieLoad struct {
+	done    chan struct{}
+	at      time.Time
+	cookies []cookie
+	err     error
+}
+
+// details is written to details.json. Request and response headers are left
+// out on purpose: they contain cookies.
+type details struct {
+	URL      string `json:"url"`
+	FinalURL string `json:"final_url,omitempty"`
+	SavedAt  string `json:"saved_at"`
+	Complete bool   `json:"complete"`
+	Mode     string `json:"mode"`
+	Open     string `json:"open,omitempty"`
+	pageInfo
+	HTTPStatus  int        `json:"http_status,omitempty"`
+	ContentType string     `json:"content_type,omitempty"`
+	Gallery     string     `json:"gallery,omitempty"`
+	Tor         bool       `json:"via_tor"`
+	Cookies     bool       `json:"used_browser_cookies"`
+	Program     string     `json:"saved_with"`
+	Files       []fileInfo `json:"files"`
+	Failed      []failInfo `json:"failed,omitempty"`
+	Embeds      []string   `json:"embeds_not_saved,omitempty"`
+}
+
+type fileInfo struct {
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+	URL    string `json:"url,omitempty"`
+	Type   string `json:"type,omitempty"`
+}
+
+type failInfo struct {
+	URL   string `json:"url"`
+	Error string `json:"error"`
+}
+
+const (
+	exitOK = iota
+	exitFailed
+	exitPartial // saved, but some media is missing
+)
+
+// prepare starts an engine in the background, so the next save can use it
+// right away.
+func (a *app) prepare() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.warm != nil || a.warming != nil {
+		return
+	}
+	ch := make(chan struct{})
+	a.warming = ch
+	go func() {
+		s, err := a.eng.standby()
+		a.mu.Lock()
+		if err == nil {
+			a.warm = s
+		}
+		a.warming = nil
+		a.mu.Unlock()
+		close(ch)
+	}()
+}
+
+func (a *app) takeEngine() (*standby, error) {
+	a.mu.Lock()
+	ch := a.warming
+	a.mu.Unlock()
+	if ch != nil {
+		<-ch
+	}
+	a.mu.Lock()
+	s := a.warm
+	a.warm = nil
+	a.mu.Unlock()
+	if s != nil {
+		return s, nil
+	}
+	return a.eng.standby()
+}
+
+func (a *app) close() {
+	a.mu.Lock()
+	ch := a.warming
+	a.mu.Unlock()
+	if ch != nil {
+		<-ch
+	}
+	if a.warm != nil {
+		a.warm.discard()
+	}
+	a.tor.stop()
+}
+
+// browserCookies reads a browser's cookies, at most once every few minutes.
+func (a *app) browserCookies(browser string) *cookieLoad {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if l := a.cookies[browser]; l != nil && time.Since(l.at) < 3*time.Minute {
+		return l
+	}
+	l := &cookieLoad{done: make(chan struct{}), at: time.Now()}
+	if a.cookies == nil {
+		a.cookies = map[string]*cookieLoad{}
+	}
+	a.cookies[browser] = l
+	go func() {
+		l.cookies, l.err = a.eng.cookies(browser)
+		close(l.done)
+	}()
+	return l
+}
+
+// pickBrowser resolves the browser setting. The result is empty if no
+// browser should or can be used.
+func (a *app) pickBrowser(v values) string {
+	b := v.get("browser")
+	switch b {
+	case "none":
+		return ""
+	case "auto":
+		name, id := defaultBrowser()
+		if name == "" && id != "" {
+			a.ui.warn("cookies from your default browser (%s) cannot be read", id)
+		}
+		return name
+	}
+	return b
+}
+
+// loadCookies returns all cookies available for a host: from a given file,
+// the browser, or else the ones remembered from last time.
+func (a *app) loadCookies(v values, host string) (all []cookie, err error) {
+	if file := v.get("cookies"); file != "" {
+		if all, err = readCookieFile(expandHome(file)); err != nil {
+			return nil, fmt.Errorf("could not read the cookies file: %w", err)
+		}
+	} else if browser := a.pickBrowser(v); browser != "" {
+		l := a.browserCookies(browser)
+		<-l.done
+		all = l.cookies
+		if errors.Is(l.err, errNoEngine) {
+			return a.vault.loadCookies(host), nil // already mentioned
+		}
+		if l.err != nil {
+			all = a.vault.loadCookies(host)
+			if len(all) > 0 {
+				a.ui.warn("could not read cookies from %s, using the ones in .credentials (%v)", browser, l.err)
+			} else {
+				a.ui.warn("could not read cookies from %s, continuing logged out (%v)", browser, l.err)
+			}
+			return all, nil
+		}
+	} else if v.get("browser") == "none" {
+		return nil, nil
+	} else {
+		return a.vault.loadCookies(host), nil
+	}
+	if err := a.vault.saveCookies(host, siteCookies(all, host)); err != nil {
+		a.ui.warn("could not write to .credentials: %v", err)
+	}
+	return all, nil
+}
+
+var reScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+// parseLink completes an address typed without https://.
+func parseLink(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") && (!reScheme.MatchString(raw) || regexp.MustCompile(`^[^/?#]+\.[^/?#]+:\d+`).MatchString(raw) || strings.HasPrefix(raw, "localhost:")) {
+		host, _, _ := strings.Cut(raw, "/")
+		if h, _, ok := strings.Cut(host, ":"); ok {
+			host = h
+		}
+		if isOnion(host) || host == "localhost" {
+			raw = "http://" + raw
+		} else {
+			raw = "https://" + raw
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%q is not a link", raw)
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	if (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == "" {
+		return nil, fmt.Errorf("%q is not a link", raw)
+	}
+	return u, nil
+}
+
+// saveDir creates a new folder for one save.
+func saveDir(root string, u *url.URL, now time.Time) (string, error) {
+	host := unsafeName.ReplaceAllString(strings.ToLower(u.Host), "_")
+	name := strings.Trim(u.Path, "/")
+	if u.Opaque != "" {
+		host, name = u.Scheme, u.Opaque
+	}
+	exact := name + "?" + u.RawQuery
+	name = strings.Trim(unsafeName.ReplaceAllString(strings.ReplaceAll(name, "/", "_"), "_"), "._-")
+	if name == "" {
+		name = "home"
+	}
+	if u.RawQuery != "" || len(name) > 80 {
+		if len(name) > 80 {
+			name = name[:80]
+		}
+		name += "-" + hashString(exact)[:6]
+	}
+	if host == "" {
+		host = "other"
+	}
+	parent := filepath.Join(root, host, name)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	stamp := now.Format("2006-01-02_15-04-05")
+	for n := 1; ; n++ {
+		dir := filepath.Join(parent, stamp)
+		if n > 1 {
+			dir += fmt.Sprintf("-%d", n)
+		}
+		if err := os.Mkdir(dir, 0o755); !errors.Is(err, fs.ErrExist) {
+			return dir, err
+		}
+	}
+}
+
+func (a *app) folder(v values) string {
+	f := expandHome(v.get("folder"))
+	if !filepath.IsAbs(f) {
+		f = filepath.Join(a.home, f)
+	}
+	return f
+}
+
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[1:])
+		}
+	}
+	return p
+}
+
+// media collects the engine's reports.
+type media struct {
+	mu       sync.Mutex
+	active   map[int]int64
+	bytes    int64
+	files    map[string]*event // by path
+	failed   []failInfo
+	category string
+	posts    map[int]*post
+	logged   map[string]bool
+	none     bool
+	status   int
+	err      error
+}
+
+func (m *media) progress() (files int, bytes int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bytes = m.bytes
+	for _, n := range m.active {
+		bytes += n
+	}
+	return len(m.files), bytes
+}
+
+// save archives one link and returns an exit code.
+func (a *app) save(ctx context.Context, raw string, v values, extra []string) int {
+	start := time.Now()
+	u, err := parseLink(raw)
+	if err != nil {
+		a.ui.fail("%v", err)
+		return exitFailed
+	}
+	mode := v.get("mode")
+	web := u.Scheme == "http" || u.Scheme == "https"
+	if !web {
+		mode = "media" // an address only gallery-dl understands
+	}
+	host := u.Hostname()
+	onion := isOnion(host)
+	rule := findRule(host)
+	if mode != "page" {
+		if err := a.eng.find(); err != nil {
+			a.ui.warn("%v, run: %s setup", err, selfCommand())
+			if mode == "media" {
+				return exitFailed
+			}
+			mode = "page"
+		}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var activity atomic.Value
+	activity.Store("connecting")
+	var ps *pageSaver
+	m := &media{active: map[int]int64{}, files: map[string]*event{}, posts: map[int]*post{}, logged: map[string]bool{}}
+	var psReady atomic.Bool
+	stop := a.ui.watch(func() string {
+		if !psReady.Load() {
+			return "  " + activity.Load().(string) + "..."
+		}
+		var parts []string
+		var n int64
+		if ps != nil && ps.total.Load() > 0 {
+			parts = append(parts, fmt.Sprintf("page %d/%d files", ps.done.Load(), ps.total.Load()))
+		}
+		if ps != nil {
+			n += ps.bytes.Load()
+		}
+		if files, bytes := m.progress(); files > 0 || bytes > 0 {
+			parts = append(parts, fmt.Sprintf("media %d files", files))
+			n += bytes
+		}
+		secs := time.Since(start).Seconds()
+		parts = append(parts, formatBytes(n), formatBytes(int64(float64(n)/secs))+"/s")
+		return "  " + strings.Join(parts, " · ")
+	})
+	stopped := false
+	halt := func() {
+		if !stopped {
+			stopped = true
+			stop()
+		}
+	}
+	defer halt()
+
+	// Tor
+	useTor := v.get("tor") == "always" || onion
+	torAddr := ""
+	if onion && v.get("tor") == "never" {
+		a.ui.fail("%v, and the tor option is set to never", errOnion)
+		return exitFailed
+	}
+	if useTor {
+		torAddr, err = a.tor.ensure(ctx, v.num("tor-port"), func(s string) { activity.Store(s) })
+		if err != nil {
+			a.ui.fail("%s", explain(err))
+			return exitFailed
+		}
+		activity.Store("connecting through Tor")
+	}
+
+	// cookies and logins
+	all, err := a.loadCookies(v, host)
+	if err != nil {
+		a.ui.fail("%v", err)
+		return exitFailed
+	}
+	own := siteCookies(all, host)
+	account := a.vault.login(host)
+	if name := v["username"]; name != "" {
+		account = &login{name, v["password"]}
+		if err := a.vault.saveLogin(host, *account); err != nil {
+			a.ui.warn("could not remember the login: %v", err)
+		}
+	}
+	if useTor {
+		all = own // nothing that could tie other accounts to this visit
+	}
+
+	now := time.Now()
+	dir, err := saveDir(a.folder(v), u, now)
+	if err != nil {
+		a.ui.fail("could not create the save folder: %v", err)
+		return exitFailed
+	}
+	st := &store{filepath.Join(a.folder(v), ".store")}
+	d := &details{
+		URL: cleanURL(u.String()), SavedAt: now.Format(time.RFC3339), Mode: mode,
+		Tor: useTor, Cookies: len(own) > 0, Program: "gallery-dla " + version,
+	}
+
+	var wg sync.WaitGroup
+	var page *pageResult
+	var pageErr error
+	if mode != "media" {
+		opts := netOptions{
+			tor: torAddr, proxy: v.get("proxy"), timeout: time.Duration(max(v.num("timeout"), 1)) * time.Second,
+			insecure: v.get("check-cert") == "off", threads: v.num("threads"),
+		}
+		if ip := v.get("ip"); ip != "auto" {
+			opts.family = ip
+		}
+		if useTor {
+			opts.timeout *= 3
+		}
+		transport, err := newTransport(opts)
+		if err != nil {
+			a.ui.fail("%v", err)
+			os.Remove(dir)
+			return exitFailed
+		}
+		agent := v.get("agent")
+		if agent == "" || agent == "auto" {
+			agent = defaultUA
+		}
+		ps = &pageSaver{
+			ctx: ctx, client: &http.Client{Transport: transport, Jar: newJar(own)}, store: st, dir: dir,
+			opts: pageOptions{
+				htmlOptions: htmlOptions{scripts: v.on("scripts"), linked: v.on("linked")},
+				retries:     v.num("retries"), maxFile: parseSize(v.get("page-max")),
+				refetch: v.on("refetch"), agent: agent, onion: onion,
+			},
+			known: map[string]*resource{}, slots: make(chan struct{}, v.num("threads")),
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if rule.page != nil {
+				if alt := rule.page(u); alt != nil {
+					page, _ = ps.save(alt.String())
+				}
+			}
+			if page == nil && ctx.Err() == nil {
+				page, pageErr = ps.save(u.String())
+			}
+			if errors.Is(pageErr, errOnion) {
+				cancel()
+			}
+		}()
+	}
+	if mode != "page" {
+		threads := v.num("media-threads")
+		if threads == 0 {
+			if threads = rule.threads; threads == 0 {
+				threads = 4
+			}
+		}
+		if useTor {
+			threads = min(threads, 4)
+		}
+		job := &mediaJob{
+			URL: u.String(), Dir: filepath.Join(dir, "media"), Args: append(append([]string{}, v.engineArgs()...), extra...),
+			Threads: threads, Replies: v.on("replies"), JS: jsRuntime(), Store: st.dir, Refetch: v.on("refetch"),
+			Tor: useTor, Login: account, Cache: filepath.Join(a.vault.dir, "cache.sqlite3"),
+		}
+		if v.get("browser") != "none" || v["cookies"] != "" {
+			job.Cookies = append([]cookie{}, all...)
+		}
+		if v.get("video") == "on" || v.get("video") == "auto" && rule.video {
+			job.Args = append(job.Args, "-o", "extractor.ytdl.enabled=true")
+		}
+		if rng := firstSet(v["posts"], v["range"]); strings.HasSuffix(host, "tiktok.com") && reNum.MatchString(rangeEnd(rng)) {
+			// gallery-dl would list the whole profile before counting
+			job.Args = append(job.Args, "-o", "extractor.tiktok.tiktok-range=1-"+rangeEnd(rng))
+		}
+		if useTor {
+			job.Proxy = "socks5h://" + isolation() + ":x@" + torAddr
+		}
+		if mode == "full" {
+			job.Ignore = []string{"directlink"} // the page saver keeps these
+		}
+		for _, arg := range extra {
+			if strings.HasPrefix(arg, "--download-archive") {
+				job.UserArchive = true
+			}
+		}
+		a.vault.init()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := a.takeEngine()
+			if err != nil {
+				m.err = err
+				return
+			}
+			m.err = s.run(ctx, job, func(ev *event) { a.mediaEvent(m, ev, v) })
+		}()
+	}
+	psReady.Store(true)
+	wg.Wait()
+
+	if errors.Is(pageErr, errOnion) && !useTor && v.get("tor") != "never" {
+		halt()
+		os.RemoveAll(dir)
+		removeEmpty(filepath.Dir(dir), 2)
+		a.ui.info("  the site redirects to a .onion address, switching to Tor")
+		v = v.clone()
+		v["tor"] = "always"
+		return a.save(context.WithoutCancel(ctx), raw, v, extra)
+	}
+
+	interrupted := ctx.Err() != nil
+	code := a.finish(d, dir, st, ps, page, pageErr, m, interrupted, rule.shell)
+	halt()
+	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell, time.Since(start), v)
+	return code
+}
+
+func firstSet(list ...string) string {
+	for _, s := range list {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// rangeEnd returns the last number of a range like 1-5 or 2,4,9. It is not a
+// plain number if the range is open.
+func rangeEnd(s string) string {
+	if strings.ContainsAny(s, ":, ") || strings.HasPrefix(s, "-") {
+		return ""
+	}
+	return s[strings.LastIndexByte(s, '-')+1:]
+}
+
+func (a *app) mediaEvent(m *media, ev *event, v values) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch ev.Type {
+	case "extractor":
+		m.category = ev.Category
+	case "none":
+		m.none = true
+	case "post":
+		if ev.Post != nil {
+			ev.Post.id, ev.Post.data = ev.ID, ev.Data
+			m.posts[ev.ID] = ev.Post
+		}
+	case "progress":
+		m.active[ev.ID] = ev.N
+	case "file":
+		delete(m.active, ev.ID)
+		m.files[ev.Path] = ev
+		if !ev.Linked {
+			m.bytes += ev.Size
+		}
+	case "fail":
+		delete(m.active, ev.ID)
+		m.failed = append(m.failed, failInfo{cleanURL(ev.URL), "download failed"})
+	case "log":
+		if m.logged[ev.Msg] {
+			return
+		}
+		m.logged[ev.Msg] = true
+		if v.get("output") == "verbose" || strings.Contains(ev.Msg, "[error]") ||
+			v.get("output") == "normal" && strings.Contains(ev.Msg, "[warning]") {
+			a.ui.warn("%s", shorten(ev.Msg, 220))
+		}
+	case "done":
+		m.status = ev.Status
+	}
+}
+
+// finish records and deduplicates everything that was downloaded.
+func (a *app) finish(d *details, dir string, st *store, ps *pageSaver, page *pageResult,
+	pageErr error, m *media, interrupted, shell bool) int {
+
+	if page != nil {
+		d.FinalURL, d.HTTPStatus, d.ContentType = page.final, page.status, page.ctype
+		d.pageInfo, d.Embeds, d.Open = page.info, page.embeds, page.main
+		for _, name := range []string{"index.html", "page.html"} {
+			if sha, size, err := hashFile(filepath.Join(dir, name)); err == nil {
+				d.Files = append(d.Files, fileInfo{Path: name, Size: size, SHA256: sha, Type: "text/html"})
+			}
+		}
+	} else if ps != nil {
+		os.Remove(filepath.Join(dir, "page.html"))
+		if pageErr != nil {
+			d.Failed = append(d.Failed, failInfo{d.URL, explain(pageErr)})
+		}
+	}
+	if ps != nil {
+		for _, r := range ps.order {
+			if r.err != nil {
+				d.Failed = append(d.Failed, failInfo{cleanURL(r.url), explain(r.err)})
+			} else if r.name != "" {
+				d.Files = append(d.Files, fileInfo{"files/" + r.name, r.size, r.sha, cleanURL(r.url), r.ctype})
+			}
+		}
+	}
+
+	// media: everything in the folder, including files from postprocessors
+	root := filepath.Join(dir, "media")
+	var paths []string
+	filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return nil
+		}
+		if strings.HasSuffix(p, ".part") {
+			os.Remove(p)
+			return nil
+		}
+		paths = append(paths, p)
+		return nil
+	})
+	infos := make([]fileInfo, len(paths))
+	parallel(len(paths), func(i int) {
+		sha, size, _, err := st.ingest(paths[i])
+		if err != nil {
+			return
+		}
+		rel, _ := filepath.Rel(dir, paths[i])
+		infos[i] = fileInfo{Path: filepath.ToSlash(rel), Size: size, SHA256: sha}
+		if ev := m.files[paths[i]]; ev != nil {
+			infos[i].URL = cleanURL(strings.TrimPrefix(ev.URL, "ytdl:"))
+			if ev.Key != "" {
+				st.setMedia(ev.Key, sha)
+			}
+		}
+	})
+	gotMedia := len(m.posts) > 0
+	for _, fi := range infos {
+		if fi.SHA256 != "" {
+			gotMedia = true
+			d.Files = append(d.Files, fi)
+		}
+	}
+	d.Failed = append(d.Failed, m.failed...)
+	if !m.none {
+		d.Gallery = m.category
+	}
+	a.showPosts(d, dir, page, m, infos, paths, shell)
+
+	mediaFailed := m.err != nil || m.status != 0
+	// where the posts were saved, the page itself is only a bonus
+	d.Complete = !interrupted && (ps == nil || page != nil || gotMedia) && !mediaFailed
+	if page == nil && !gotMedia {
+		os.RemoveAll(dir)
+		removeEmpty(filepath.Dir(dir), 2)
+		return exitFailed
+	}
+	if err := writeJSON(filepath.Join(dir, "details.json"), d, 0o644); err != nil {
+		a.ui.fail("could not write details.json: %v", err)
+		return exitPartial
+	}
+	if !d.Complete {
+		return exitPartial
+	}
+	return exitOK
+}
+
+// showPosts adds a readable view of a gallery's posts. It becomes the main
+// page where the site's own page has nothing to show without scripts.
+func (a *app) showPosts(d *details, dir string, page *pageResult, m *media, infos []fileInfo, paths []string, shell bool) {
+	if len(m.posts) == 0 {
+		return
+	}
+	var posts []*post
+	for i := range infos {
+		if ev := m.files[paths[i]]; ev != nil && infos[i].SHA256 != "" {
+			if p := m.posts[ev.PostID]; p != nil {
+				p.files = append(p.files, infos[i].Path)
+			}
+		}
+	}
+	for _, p := range m.posts {
+		posts = append(posts, p)
+	}
+	sort.Slice(posts, func(i, j int) bool { return posts[i].id < posts[j].id })
+	for _, p := range posts {
+		sort.Slice(p.files, func(i, j int) bool {
+			return m.files[filepath.Join(dir, filepath.FromSlash(p.files[i]))].ID < m.files[filepath.Join(dir, filepath.FromSlash(p.files[j]))].ID
+		})
+	}
+
+	first := posts[0]
+	empty := page == nil || page.text < 400 && strings.HasSuffix(page.main, ".html")
+	name := "posts.html"
+	if shell || empty {
+		if page != nil && page.main == "index.html" {
+			if os.Rename(filepath.Join(dir, "index.html"), filepath.Join(dir, "site.html")) == nil {
+				for i := range d.Files {
+					if d.Files[i].Path == "index.html" {
+						d.Files[i].Path = "site.html"
+					}
+				}
+			}
+		}
+		name = "index.html"
+		d.Open = name
+		if len(posts) == 1 || d.Title == "" {
+			// a shell's title is usually only the site's name
+			if d.Title = squeeze(first.Title); d.Title == "" {
+				d.Title = shorten(squeeze(plainText(first.Text)), 100)
+			}
+		}
+	}
+	for dst, s := range map[*string]string{&d.Title: first.Title, &d.Author: first.Author, &d.Published: first.Date, &d.Description: plainText(first.Text)} {
+		if *dst == "" {
+			*dst = shorten(squeeze(s), 300)
+		}
+	}
+	if err := writePosts(dir, name, d, posts); err != nil {
+		a.ui.warn("could not write the posts page: %v", err)
+		return
+	}
+	for _, name := range []string{name, "posts.json"} {
+		if sha, size, err := hashFile(filepath.Join(dir, name)); err == nil {
+			d.Files = append(d.Files, fileInfo{Path: name, Size: size, SHA256: sha})
+		}
+	}
+}
+
+func (a *app) report(d *details, dir string, ps *pageSaver, page *pageResult, pageErr error,
+	m *media, code int, interrupted, shell bool, took time.Duration, v values) {
+
+	u := a.ui
+	if pageErr != nil && !interrupted {
+		if code == exitOK {
+			u.info("%s", u.dim("  the page itself was not saved: "+explain(pageErr)))
+		} else {
+			u.fail("page: %s", explain(pageErr))
+		}
+	}
+	if shell && page != nil && page.text < 400 && len(m.posts) == 0 && !interrupted {
+		u.warn("this site hides its content from logged out visitors, so the saved page is mostly empty. Log in with your browser and try again.")
+	}
+	if m.err != nil && !interrupted {
+		u.fail("media: %v", m.err)
+	}
+	if ps == nil && m.none {
+		u.fail("gallery-dl does not know this site. Use the full or page mode to save the page itself.")
+	}
+	if code == exitFailed {
+		if interrupted {
+			u.fail("stopped, nothing was saved")
+		} else if pageErr == nil && m.err == nil && !m.none {
+			u.fail("no media found")
+		}
+		return
+	}
+
+	if d.Title != "" {
+		line := "  " + u.bold(printable(shorten(d.Title, 80)))
+		if d.Author != "" {
+			line += u.dim(" by " + printable(shorten(d.Author, 40)))
+		}
+		u.info("%s", line)
+	}
+	if page != nil {
+		n, missing := 0, 0
+		var size, reused int64
+		for _, f := range d.Files {
+			if f.Path == "page.html" {
+				n, size = 1, f.Size
+			}
+		}
+		for _, r := range ps.order {
+			if r.err != nil {
+				missing++
+			} else {
+				n++
+				size += r.size
+				if r.reused {
+					reused += r.size
+				}
+			}
+		}
+		line := fmt.Sprintf("  page    %s, %s", plural(n, "file"), formatBytes(size))
+		if reused > 0 {
+			line += u.dim(fmt.Sprintf(" (%s already stored)", formatBytes(reused)))
+		}
+		if missing > 0 {
+			line += u.yellow(fmt.Sprintf(", %d could not be loaded", missing))
+		}
+		u.info("%s", line)
+	}
+	if len(m.files) > 0 || len(m.failed) > 0 {
+		var size, reused int64
+		for _, ev := range m.files {
+			size += ev.Size
+			if ev.Linked {
+				reused += ev.Size
+			}
+		}
+		line := fmt.Sprintf("  media   %s, %s from %s", plural(len(m.files), "file"), formatBytes(size), m.category)
+		if reused > 0 {
+			line += u.dim(fmt.Sprintf(" (%s already stored)", formatBytes(reused)))
+		}
+		if len(m.failed) > 0 {
+			line += u.yellow(fmt.Sprintf(", %d failed", len(m.failed)))
+		}
+		u.info("%s", line)
+	}
+	if len(m.posts) > 0 && strings.HasPrefix(d.Open, "index") {
+		u.info("  posts   %d", len(m.posts))
+	}
+	word := u.green("saved")
+	if interrupted {
+		word = u.yellow("stopped, partly saved")
+	} else if code == exitPartial {
+		word = u.yellow("partly saved")
+	}
+	u.print(fmt.Sprintf("  %s   %s %s", word, a.shortPath(dir), u.dim(fmt.Sprintf("(%.1fs)", took.Seconds()))))
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+func shorten(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
+}
+
+// shortPath shows a path relative to the current folder when possible.
+func (a *app) shortPath(p string) string {
+	if wd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(wd, p); err == nil && filepath.IsLocal(rel) {
+			return rel
+		}
+	}
+	return p
+}
+
+func removeEmpty(dir string, levels int) {
+	for ; levels > 0 && os.Remove(dir) == nil; levels-- {
+		dir = filepath.Dir(dir)
+	}
+}
+
+func parallel(n int, f func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < min(n, runtime.NumCPU()); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				f(i)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// findSaves lists all saves below dir, newest first.
+func findSaves(dir string) []string {
+	var out []string
+	filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err == nil && e.IsDir() && e.Name() == ".store" {
+			return fs.SkipDir
+		}
+		if err == nil && e.Name() == "details.json" {
+			out = append(out, filepath.Dir(p))
+			return fs.SkipDir
+		}
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool { return filepath.Base(out[i]) > filepath.Base(out[j]) })
+	return out
+}
+
+// verify compares saves with their checksums.
+func (a *app) verify(dir string) int {
+	saves := findSaves(dir)
+	if len(saves) == 0 {
+		a.ui.fail("no saves in %s", dir)
+		return exitFailed
+	}
+	var files, bad atomic.Int64
+	for _, s := range saves {
+		var d details
+		if err := readJSON(filepath.Join(s, "details.json"), &d); err != nil {
+			a.ui.fail("%s: %v", a.shortPath(filepath.Join(s, "details.json")), err)
+			bad.Add(1)
+			continue
+		}
+		parallel(len(d.Files), func(i int) {
+			f := d.Files[i]
+			files.Add(1)
+			p := filepath.Join(s, filepath.FromSlash(f.Path))
+			sha, _, err := hashFile(p)
+			if err != nil {
+				bad.Add(1)
+				a.ui.fail("missing: %s", a.shortPath(p))
+			} else if sha != f.SHA256 {
+				bad.Add(1)
+				a.ui.fail("changed: %s", a.shortPath(p))
+			}
+		})
+	}
+	if bad.Load() > 0 {
+		a.ui.print(fmt.Sprintf("  %d of %d files in %d saves are damaged", bad.Load(), files.Load(), len(saves)))
+		return exitFailed
+	}
+	a.ui.print(fmt.Sprintf("  %s %d files in %d saves match their checksums", a.ui.green("ok"), files.Load(), len(saves)))
+	return exitOK
+}

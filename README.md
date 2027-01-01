@@ -1,0 +1,117 @@
+# gallery-dla
+
+Saves web pages, posts and their media so you still have them when the
+original is changed or deleted. Built on
+[gallery-dl](https://codeberg.org/mikf/gallery-dl).
+
+## Start
+
+Take the file for your system and run it:
+
+| System | File |
+| --- | --- |
+| Linux (Intel/AMD) | `gallery-dla` |
+| Linux (ARM) | `gallery-dla-linux-arm64` |
+| macOS (Apple chip) | `gallery-dla-macos-arm64` |
+| macOS (Intel) | `gallery-dla-macos-intel` |
+| Windows | `gallery-dla-windows.exe` |
+| Windows (ARM) | `gallery-dla-windows-arm64.exe` |
+
+```
+$ ./gallery-dla
+url: https://bsky.app/profile/bsky.app
+```
+
+On macOS and Linux you may first need `chmod +x FILE`. The files are not
+signed: macOS asks you to allow them under System Settings > Privacy &
+Security, and Windows may show a SmartScreen warning.
+
+The first run lists what else is needed (Python, yt-dlp, Tor, and Deno if you
+have no JavaScript runtime) and asks before downloading it. Everything comes
+from the projects' own servers and is checked against a fixed checksum. If you
+say no, pages can still be saved, but without gallery-dl's media and your
+browser's cookies.
+
+## What a save contains
+
+```
+archive/bsky.app/profile_bsky.app/2026-12-31_22-27-23/
+  index.html     opens offline, with images and styling
+  page.html      the page exactly as the site sent it
+  files/         what the page shows
+  media/         full-size media
+  posts.json     everything the site said about each post
+  details.json   link, time, title, author, and a checksum for every file
+```
+
+Saving a link again adds a new dated folder. Files that did not change are
+stored only once.
+
+## Sites
+
+Any link works. On top of that:
+
+- **Social media:** X, Instagram, Bluesky, Mastodon, TikTok, Facebook, Reddit,
+  Pinterest, Tumblr, Weibo and VK show nothing without scripts, so you get a
+  readable page made from the posts themselves, including text-only ones.
+  Several of them need you to be logged in.
+- **Telegram:** public channels, without the app.
+- **Lemmy:** posts, communities and users.
+- **Video sites:** YouTube, Twitch, SoundCloud and others through yt-dlp.
+- **Galleries:** the 250+ sites gallery-dl supports.
+- **`.onion` links:** always through Tor. If Tor is not running, it is
+  started. Without Tor they are refused, so the address never leaks.
+
+Threads only gets its bare page saved, because it shows no posts to logged out
+visitors. Pages behind a "checking your browser" screen cannot be saved.
+
+## Options
+
+Type `options` at the prompt to see and change all of them. They are
+remembered. Before each save, the prompt prints the command that does the same
+without any setup:
+
+```
+To run this again without setup, run:
+  ./gallery-dla --mode page --threads 32 https://example.com/
+```
+
+`./gallery-dla --help` lists everything. gallery-dl's own options work as
+well, and `./gallery-dla gallery-dl ...` runs plain gallery-dl.
+
+| Command | |
+| --- | --- |
+| `login SITE` | remember a user name and password |
+| `list` | show all saves |
+| `verify` | check saves for damaged files |
+| `prune` | free the space of saves you deleted |
+| `setup` | download the requirements |
+
+## Logins
+
+Cookies come from your default browser, which is detected by itself. Choose
+another one with `--browser firefox`, or turn this off with `--browser none`.
+
+Cookies and passwords are kept in `.credentials/` next to the program, readable
+only by you, and are never written into a save. Passwords are stored as plain
+text, so do not share that folder. A page saved while you are logged in can
+still show your name or private content.
+
+## Build
+
+Needs Go 1.26+ and Python 3.9+.
+
+```
+python3 .src/build.py          # all systems
+python3 .src/build.py local    # this system
+cd .src/app && go test ./...
+```
+
+## Licence
+
+- `.src/app`, the program itself: Apache License 2.0, see `LICENSE`.
+- `.src/gallery-dl` (gallery-dl, by Mike Fährmann and contributors) and
+  `.src/engine` (the adapter that loads it): GNU GPL version 2, see the
+  `LICENSE` files there.
+
+The executables contain both. gallery-dl runs as a separate program.
