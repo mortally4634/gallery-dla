@@ -238,9 +238,15 @@ def make_job_class(events, job_opts):
                 overrides["proxy"] = proxy
                 overrides["proxy-env"] = False
             config_orig = extr.config
-            extr.config = lambda key, default=None: (
-                overrides[key] if key in overrides
-                else config_orig(key, default))
+
+            def config_archive(key, default=None):
+                if key in overrides:
+                    return overrides[key]
+                value = config_orig(key, default)
+                if key == "directory" and value is None:
+                    return ()  # no folders for the site, its users, ...
+                return value
+            extr.config = config_archive
 
             if self.root:
                 events.emit("extractor", category=extr.category,
@@ -312,7 +318,7 @@ def make_job_class(events, job_opts):
                 self.files_seen += 1
                 if key is None or not known_object(key):
                     self.files_new += 1
-            pathfmt = self._clone_pathfmt(kwdict, key)
+            pathfmt = self._clone_pathfmt(kwdict, key, url)
 
             # gallery-dl's own download logic runs on a per-file copy
             worker = copy.copy(self)
@@ -377,7 +383,7 @@ def make_job_class(events, job_opts):
                         if o is not worker.pathfmt}
                 events.emit("fail", id=id, url=url, post_id=self.post)
 
-        def _clone_pathfmt(self, kwdict, key):
+        def _clone_pathfmt(self, kwdict, key, url):
             orig = self.pathfmt
             clone = copy.copy(orig)
             for name, value in vars(orig).items():
@@ -388,13 +394,27 @@ def make_job_class(events, job_opts):
             exists = clone.exists
             shared = self.shared
 
+            clone.gdla_item = item = key or url
+
             def check():
-                path = clone.realpath
                 if clone.extension:
-                    with shared.lock:
-                        owner = shared.claimed.setdefault(path, clone)
-                    if owner is not clone:
-                        return True
+                    num = 1
+                    while True:
+                        # some systems do not tell a.jpg from A.jpg
+                        path = clone.realpath.casefold()
+                        with shared.lock:
+                            owner = shared.claimed.setdefault(path, clone)
+                        if owner is clone:
+                            break
+                        if owner.gdla_item == item:
+                            return True
+                        # another file with the same name
+                        num += 1
+                        if clone.temppath == clone.realpath:
+                            clone.temppath = ""  # nothing written yet
+                        clone.prefix = f"{num}."
+                        clone.set_extension(clone.extension)
+                        clone.build_path()
                     if key is not None and link_known(key, clone):
                         clone.gdla_linked = True
                         return True

@@ -49,8 +49,7 @@ class TestTune(unittest.TestCase):
 
     def test_twitter(self):
         self.check(self.tune(USER), text_tweets=True, retweets=False,
-                   replies="self", quoted=False, sleep_request=1.5,
-                   directory=[])
+                   replies="self", quoted=False, sleep_request=1.5)
 
     def test_twitter_changed(self):
         self.check(

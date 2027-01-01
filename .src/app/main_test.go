@@ -547,7 +547,7 @@ class FixtureExtractor(Extractor):
 	saves := findSaves(filepath.Join(a.home, "Archive"))
 	for n := 0; n < 30; n++ {
 		name := fmt.Sprintf("%02d.jpg", n)
-		p0, p1 := filepath.Join(saves[0], "Media", "fixture", name), filepath.Join(saves[1], "Media", "fixture", name)
+		p0, p1 := filepath.Join(saves[0], "Media", name), filepath.Join(saves[1], "Media", name)
 		b, err := os.ReadFile(p0)
 		if err != nil || string(b) != fmt.Sprintf("\xff\xd8\xff/%d.jpg", n) {
 			t.Errorf("%s: %q %v", name, b, err)
@@ -623,7 +623,7 @@ func TestSaveDirStaysInside(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dir, err := saveDir(root, u, time.Now())
+		dir, err := saveDir(root, u, time.Now(), false)
 		rel, _ := filepath.Rel(root, dir)
 		if err != nil || !filepath.IsLocal(rel) || strings.Count(rel, string(filepath.Separator)) != 2 || strings.HasPrefix(rel, ".store") {
 			t.Errorf("%s: %s %v", link, rel, err)
@@ -938,7 +938,7 @@ class FixtureExtractor(Extractor):
 		return strings.Join(out, " ")
 	}
 	first := save(`[[1, "one", true], [2, "two", false], [3, "three", true]]`, values{"export": "all"})
-	want := "Media/sub/1.jpg Media/sub/3.jpg Metadata/sub/1.jpg.json Metadata/sub/3.jpg.json " +
+	want := "Media/1.jpg Media/3.jpg Metadata/1.jpg.json Metadata/3.jpg.json " +
 		"Posts/1.json Posts/2.json Posts/3.json details.json index.html posts.csv posts.txt"
 	if got := tree(first); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
@@ -947,12 +947,12 @@ class FixtureExtractor(Extractor):
 	if !strings.Contains(string(page), `Reply to <a href="index.html#p1">`) || strings.Count(string(page), `class="avatar" src="Files/avatar-`) != 3 {
 		t.Errorf("%s", page)
 	}
-	if b, _ := os.ReadFile(filepath.Join(first, "Metadata", "sub", "1.jpg.json")); !strings.Contains(string(b), `"content": "one"`) || strings.Contains(string(b), "_private") {
+	if b, _ := os.ReadFile(filepath.Join(first, "Metadata", "1.jpg.json")); !strings.Contains(string(b), `"content": "one"`) || strings.Contains(string(b), "_private") {
 		t.Errorf("metadata: %s", b)
 	}
 
 	second := save(`[[4, "four", true], [1, "one!", true], [2, "two", false]]`, values{"per-page": "2"})
-	want = "Media/sub/1.jpg Media/sub/4.jpg Metadata/sub/1.jpg.json Metadata/sub/4.jpg.json " +
+	want = "Media/1.jpg Media/4.jpg Metadata/1.jpg.json Metadata/4.jpg.json " +
 		"Posts/1.json Posts/2.json Posts/4.json details.json index-2.html index.html"
 	if got := tree(second); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
@@ -1389,8 +1389,11 @@ func TestSavesToCurrentFolder(t *testing.T) {
 	one, two := t.TempDir(), t.TempDir()
 	t.Chdir(one)
 	save(values{})
-	if got := findSaves(one); len(got) != 1 || fileSize(filepath.Join(one, "index.html")) < 0 {
+	if got := findSaves(one); len(got) != 1 || filepath.Dir(got[0]) != one {
 		t.Errorf("one: %v", got)
+	}
+	if got, _ := os.ReadDir(one); len(got) != 1 {
+		t.Errorf("more than the save: %v", got)
 	}
 	if fileSize(filepath.Join(one, ".store")) >= 0 {
 		t.Error("a store in the user's folder")
@@ -1417,5 +1420,125 @@ func TestSavesToCurrentFolder(t *testing.T) {
 	os.Mkdir(filepath.Join(three, ".store"), 0o755)
 	if got := a.store(a.folder(values{"folder": three})).dir; got != filepath.Join(three, ".store") {
 		t.Error(got)
+	}
+}
+
+// A failed save must not delete the empty folder the user is in.
+func TestFailedSaveKeepsCurrentFolder(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	a := testApp(t)
+	here := filepath.Join(t.TempDir(), "mine", "creator")
+	os.MkdirAll(here, 0o755)
+	t.Chdir(here)
+	if code := a.save(context.Background(), srv.URL+"/x", values{"browser": "none", "mode": "page"}, nil); code != exitFailed {
+		t.Errorf("exit %d", code)
+	}
+	if got, err := os.ReadDir(here); err != nil || len(got) != 0 {
+		t.Errorf("%v %v", got, err)
+	}
+	// with folders for site and page, those go and the archive stays
+	root := filepath.Join(here, "archive")
+	if code := a.save(context.Background(), srv.URL+"/x", values{"browser": "none", "mode": "page", "folder": root}, nil); code != exitFailed {
+		t.Errorf("exit %d", code)
+	}
+	if got, err := os.ReadDir(root); err != nil || len(got) != 0 {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
+// Saves of different pages can lie side by side.
+func TestFlatSaves(t *testing.T) {
+	root := t.TempDir()
+	put := func(dir, link, id string) (string, *details) {
+		d := &details{URL: link, SavedAt: "2026-01-01T00:00:00Z", Complete: true, Posts: []postRef{{id, "x"}}}
+		dir = filepath.Join(root, dir)
+		writeJSON(filepath.Join(dir, "details.json"), d, 0o644)
+		return dir, d
+	}
+	put("2026-01-01_00-00-00", "https://a.test/one", "1")
+	put("2026-01-02_00-00-00", "https://a.test/two", "2")
+	if dir, d := put("2026-01-03_00-00-00", "https://a.test/three", "3"); compareSaves(dir, d) != nil {
+		t.Error("compared with another page")
+	}
+	dir, d := put("2026-01-04_00-00-00", "https://a.test/one/", "1")
+	if c := compareSaves(dir, d); c == nil || len(c.New) != 0 {
+		t.Errorf("same page: %+v", c)
+	}
+	// where version 1.4.0 put them
+	put("a.test/four/2026-01-01_00-00-00", "https://a.test/four", "4")
+	dir, d = put("2026-01-05_00-00-00", "https://a.test/four", "4")
+	if c := compareSaves(dir, d); c == nil || len(c.New) != 0 {
+		t.Errorf("old layout: %+v", c)
+	}
+	writeJSON(filepath.Join(root, "foreign", "details.json"), map[string]string{"a": "b"}, 0o644)
+	file, err := writeIndex(root, &store{filepath.Join(root, ".store")})
+	b, _ := os.ReadFile(file)
+	if err != nil || strings.Count(string(b), "<article>") != 4 || strings.Count(string(b), "<li>") != 6 {
+		t.Errorf("%v %s", err, b)
+	}
+}
+
+// All media is in one folder, so files with the same name must not replace
+// or hide each other.
+func TestMediaInOneFolder(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		if strings.HasSuffix(r.URL.Path, "/2.jpg") { // not what its name says
+			w.Write([]byte("\x89PNG\r\n\x1a\n" + r.URL.Path))
+			return
+		}
+		w.Write([]byte("\xff\xd8\xff" + r.URL.Path))
+	}))
+	defer srv.Close()
+	a := testApp(t)
+	t.Setenv("XDG_CONFIG_HOME", a.home)
+	mods := t.TempDir()
+	os.WriteFile(filepath.Join(mods, "fixture.py"), []byte(`
+from gallery_dl.extractor.common import Extractor, Message
+class FixtureExtractor(Extractor):
+    category = "fixture"
+    subcategory = "feed"
+    directory_fmt = ("{category}", "{user}", "{post}")
+    filename_fmt = "{name}.{extension}"
+    archive_fmt = "{post}_{name}"
+    pattern = r"(https?://127\.0\.0\.1:\d+)/feed"
+    example = "http://127.0.0.1:1/feed"
+    def items(self):
+        for post in (1, 2, 3, 3):
+            data = {"post": post, "user": "some/one", "extension": "jpg"}
+            yield Message.Directory, "", data
+            for name in ("1", "2", "A" if post == 1 else "a", "n"):
+                data["name"] = name
+                data["extension"] = "" if name == "n" else "jpg"
+                yield Message.Url, f"{self.groups[0]}/{post}/{name}.jpg", data
+`), 0o644)
+	writeFile(filepath.Join(a.home, "gallery-dl", "config.json"), []byte(fmt.Sprintf(`{"extractor": {"module-sources": [%q, null]}}`, mods)), 0o644)
+	for _, threads := range []string{"8", "1", "8"} { // the last one reuses files
+		if code := a.save(context.Background(), srv.URL+"/feed", values{"browser": "none", "mode": "media", "media-threads": threads}, nil); code != exitOK {
+			t.Fatalf("exit %d", code)
+		}
+		save := findSaves(filepath.Join(a.home, "Archive"))[0]
+		contents, names := map[string]bool{}, map[string]bool{}
+		files, _ := os.ReadDir(filepath.Join(save, "Media"))
+		for _, f := range files {
+			b, err := os.ReadFile(filepath.Join(save, "Media", f.Name()))
+			if err != nil {
+				t.Error(err)
+			}
+			contents[string(b)], names[strings.ToLower(f.Name())] = true, true
+			if fileSize(filepath.Join(save, "Metadata", f.Name()+".json")) < 0 {
+				t.Errorf("no metadata for %s", f.Name())
+			}
+		}
+		if len(files) != 12 || len(contents) != 12 || len(names) != 12 || !names["1.jpg"] || !names["1.2.jpg"] || !names["1.3.jpg"] {
+			t.Errorf("%s threads: %v %v", threads, files, contents)
+		}
+		page, _ := os.ReadFile(filepath.Join(save, "index.html"))
+		for _, f := range files {
+			if !strings.Contains(string(page), `src="Media/`+f.Name()+`"`) {
+				t.Errorf("%s is not on the page", f.Name())
+			}
+		}
 	}
 }

@@ -11,7 +11,7 @@ MODULES = ("lemmy",)
 # Options for keeping whole posts instead of only their media. A user's own
 # gallery-dl configuration takes precedence.
 DEFAULTS = {
-    "twitter"  : {"cards": True, "directory": [], "sleep-request": 1.5},
+    "twitter"  : {"cards": True, "sleep-request": 1.5},
     "bluesky"  : {"metadata": "facets"},
     "mastodon" : {"cards": True},
     "tumblr"   : {"inline": True},

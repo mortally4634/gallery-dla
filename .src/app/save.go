@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.4.0"
+const version = "1.4.1"
 
 type app struct {
 	home  string
@@ -327,9 +327,32 @@ func parseLink(raw string) (*url.URL, error) {
 }
 
 // saveDir creates a new folder for one save.
-func saveDir(root string, u *url.URL, now time.Time) (string, error) {
-	host := strings.Trim(unsafeName.ReplaceAllString(strings.ToLower(u.Host), "_"), ".")
-	name := strings.Trim(u.Path, "/")
+func saveDir(root string, u *url.URL, now time.Time, flat bool) (string, error) {
+	parent := root
+	if !flat {
+		host, name := pageName(u)
+		parent = filepath.Join(root, host, name)
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	stamp := now.Format("2006-01-02_15-04-05")
+	for n := 1; ; n++ {
+		dir := filepath.Join(parent, stamp)
+		if n > 1 {
+			dir += fmt.Sprintf("-%d", n)
+		}
+		if err := os.Mkdir(dir, 0o755); !errors.Is(err, fs.ErrExist) {
+			return dir, err
+		}
+	}
+}
+
+// pageName turns a link into folder names. Links to the same page get the
+// same ones.
+func pageName(u *url.URL) (host, name string) {
+	host = strings.Trim(unsafeName.ReplaceAllString(strings.ToLower(u.Host), "_"), ".")
+	name = strings.Trim(u.Path, "/")
 	if u.Opaque != "" {
 		host, name = u.Scheme, u.Opaque
 	}
@@ -347,20 +370,17 @@ func saveDir(root string, u *url.URL, now time.Time) (string, error) {
 	if host == "" {
 		host = "other"
 	}
-	parent := filepath.Join(root, host, name)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", err
+	return host, name
+}
+
+// pageKey identifies the page a save is of.
+func pageKey(link string) string {
+	u, err := url.Parse(link)
+	if err != nil {
+		return link
 	}
-	stamp := now.Format("2006-01-02_15-04-05")
-	for n := 1; ; n++ {
-		dir := filepath.Join(parent, stamp)
-		if n > 1 {
-			dir += fmt.Sprintf("-%d", n)
-		}
-		if err := os.Mkdir(dir, 0o755); !errors.Is(err, fs.ErrExist) {
-			return dir, err
-		}
-	}
+	host, name := pageName(u)
+	return host + "/" + name
 }
 
 // folder is where saves go: the current folder unless the user chose one.
@@ -378,6 +398,20 @@ func (a *app) folder(v values) string {
 		f = filepath.Join(a.home, f)
 	}
 	return f
+}
+
+// flat tells if saves go straight into the folder, without one for the site
+// and page: the user has picked the place by going there.
+func (a *app) flat(v values) bool {
+	return v.get("folder") == "." && a.folder(v) != a.ownFolder()
+}
+
+// index updates the list of all saves. Where the user keeps saves in folders
+// of their own, it is only made when asked for.
+func (a *app) index(v values, root string, st *store) {
+	if !a.flat(v) || fileSize(filepath.Join(root, "index.html")) >= 0 {
+		writeIndex(root, st) // leaves an index.html of something else alone
+	}
 }
 
 // ownFolder is the archive next to the program.
@@ -567,7 +601,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 
 	now := time.Now()
 	root := a.folder(v)
-	dir, err := saveDir(root, u, now)
+	dir, err := saveDir(root, u, now, a.flat(v))
 	if err != nil {
 		a.ui.fail("could not create the save folder: %v", err)
 		return exitFailed
@@ -695,7 +729,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	if errors.Is(pageErr, errOnion) && !useTor && v.get("tor") != "never" {
 		halt()
 		os.RemoveAll(dir)
-		removeEmpty(filepath.Dir(dir), 2)
+		removeEmpty(filepath.Dir(dir), root)
 		a.ui.info("  the site redirects to a .onion address, switching to Tor")
 		v = v.clone()
 		v["tor"] = "always"
@@ -715,7 +749,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 	if m.stopped == 0 {
 		d.Content = contentOptions(v, extra)
 	}
-	code := a.finish(d, dir, st, ps, av, page, pageErr, m, interrupted, rule.shell, v.view())
+	code := a.finish(d, root, dir, st, ps, av, page, pageErr, m, interrupted, rule.shell, v.view())
 	wantsLogin := !interrupted && (m.login || m.status&16 != 0 || m.denied && rule.login != "" || errors.Is(pageErr, errLogin))
 	if code == exitOK && loginOf(own, host) != "" {
 		wantsLogin = false // it only mentioned cookies
@@ -739,7 +773,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 			return again
 		}
 		os.Rename(file+".old", file)
-		writeIndex(root, st)
+		a.index(v, root, st)
 		if again == exitFailed {
 			a.ui.info("  the first try is kept in %s", a.shortPath(dir))
 			return code
@@ -747,8 +781,7 @@ func (a *app) saveLink(ctx context.Context, raw string, v values, extra []string
 		return again
 	}
 	if code != exitFailed {
-		// a folder with an index.html of its own keeps it
-		writeIndex(root, st)
+		a.index(v, root, st)
 	}
 	halt()
 	a.report(d, dir, ps, page, pageErr, m, code, interrupted, rule.shell && !wantsLogin, time.Since(start), v)
@@ -844,7 +877,7 @@ func (m *media) dropTextPosts() {
 }
 
 // finish records and deduplicates everything that was downloaded.
-func (a *app) finish(d *details, dir string, st *store, ps, av *pageSaver, page *pageResult,
+func (a *app) finish(d *details, top, dir string, st *store, ps, av *pageSaver, page *pageResult,
 	pageErr error, m *media, interrupted, shell bool, look view) int {
 
 	if page != nil {
@@ -933,7 +966,7 @@ func (a *app) finish(d *details, dir string, st *store, ps, av *pageSaver, page 
 	d.Complete = !interrupted && (ps == nil || page != nil || gotMedia) && !mediaFailed
 	if page == nil && !gotMedia {
 		os.RemoveAll(dir)
-		removeEmpty(filepath.Dir(dir), 2)
+		removeEmpty(filepath.Dir(dir), top)
 		return exitFailed
 	}
 	a.showPosts(d, dir, page, m, infos, paths, shell, look)
@@ -1221,8 +1254,14 @@ func (a *app) shortPath(p string) string {
 	return p
 }
 
-func removeEmpty(dir string, levels int) {
-	for ; levels > 0 && os.Remove(dir) == nil; levels-- {
+// removeEmpty deletes dir and the folders above it while they are empty, but
+// never root or anything outside of it.
+func removeEmpty(dir, root string) {
+	for {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) || os.Remove(dir) != nil {
+			return
+		}
 		dir = filepath.Dir(dir)
 	}
 }
@@ -1246,8 +1285,11 @@ func parallel(n int, f func(i int)) {
 func findSaves(dir string) []string {
 	var out []string
 	filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
-		if err == nil && e.IsDir() && e.Name() == ".store" {
-			return fs.SkipDir
+		if err == nil && e.IsDir() && p != dir {
+			rel, _ := filepath.Rel(dir, p)
+			if strings.HasPrefix(e.Name(), ".") || strings.Count(rel, string(filepath.Separator)) >= 5 {
+				return fs.SkipDir // no saves there, and dir can be anything
+			}
 		}
 		if err == nil && e.Name() == "details.json" {
 			out = append(out, filepath.Dir(p))

@@ -38,10 +38,10 @@ browser's cookies.
 
 ## What a save contains
 
-Saves go to the folder you run the program from:
+Every save is one dated folder, placed in the folder you run the program from:
 
 ```
-bsky.app/profile_bsky.app/2026-12-31_22-27-23/
+2026-12-31_22-27-23/
   index.html     opens offline, with images and styling
   page.html      the page exactly as the site sent it
   Files/         what the page shows, and profile pictures
@@ -51,10 +51,15 @@ bsky.app/profile_bsky.app/2026-12-31_22-27-23/
   details.json   link, time, title, author, and a checksum for every file
 ```
 
-A folder is only there if something is in it. `index.html` in the folder you
-ran it from lists all saves there; `open all` at the prompt opens it. To always
-save to the same place, use `set folder PATH`. Started from its own folder, the
-program saves to `Archive/` next to it.
+A folder is only there if something is in it. All media sits directly in
+`Media/`; if two files have the same name, the second becomes `NAME.2.jpg`. A
+`directory` in your own gallery-dl configuration still makes folders. `open all` at the prompt makes and
+opens a list of the saves in the current folder.
+
+To always save to the same place, use `set folder PATH`. Saves are then sorted
+into folders by site and page, like `bsky.app/profile_bsky.app/DATE/`. The same
+happens in `Archive/`, which is used when you start the program from its own
+folder.
 
 Saving a link again adds a new dated folder. Files that did not change are
 stored only once, also across folders on the same drive: a copy of every file is
@@ -113,7 +118,7 @@ A link to a single post always saves that post and what it quotes. With
 `--stop-after`, a save holds only the new posts and the last few known ones, so
 use it once you have a full save. Posts without media do not count towards N.
 
-Files from X are named `POST-ID_FILE-NAME` and sit directly in `Media/`.
+Files from X are named `POST-ID_FILE-NAME`.
 
 ## Options
 

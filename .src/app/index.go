@@ -82,13 +82,18 @@ func postRefs(posts []*post) []postRef {
 	return refs
 }
 
-// compareSaves looks at earlier saves next to dir. It returns nil if there
-// are none with posts.
+// compareSaves looks at earlier saves of the same page next to dir. It
+// returns nil if there are none with posts.
 func compareSaves(dir string, d *details) *changes {
 	if len(d.Posts) == 0 {
 		return nil
 	}
-	older, _ := filepath.Glob(filepath.Join(globEscape(filepath.Dir(dir)), "*", "details.json"))
+	parent := globEscape(filepath.Dir(dir))
+	older, _ := filepath.Glob(filepath.Join(parent, "*", "details.json"))
+	page := pageKey(d.URL)
+	// version 1.4.0 made folders for the site and page everywhere
+	more, _ := filepath.Glob(filepath.Join(parent, globEscape(filepath.FromSlash(page)), "*", "details.json"))
+	older = append(older, more...)
 	sortSaves(older)
 	var last *details
 	known := map[string]string{} // text as of the latest save with the post
@@ -98,7 +103,7 @@ func compareSaves(dir string, d *details) *changes {
 			continue
 		}
 		var o details
-		if readJSON(file, &o) != nil || len(o.Posts) == 0 {
+		if readJSON(file, &o) != nil || len(o.Posts) == 0 || pageKey(o.URL) != page {
 			continue
 		}
 		read++
@@ -173,6 +178,8 @@ func writeIndex(root string, st *store) (string, error) {
 		return "", fmt.Errorf("%s was not made by gallery-dla", dest)
 	}
 	files, _ := filepath.Glob(filepath.Join(globEscape(root), "*", "*", "*", "details.json"))
+	direct, _ := filepath.Glob(filepath.Join(globEscape(root), "*", "details.json"))
+	files = append(files, direct...)
 	sortSaves(files)
 
 	// reading every details.json again would be slow in a large archive
@@ -190,7 +197,7 @@ func writeIndex(root string, st *store) (string, error) {
 		e, ok := old[rel]
 		if !ok {
 			var d details
-			if readJSON(f, &d) != nil {
+			if readJSON(f, &d) != nil || d.SavedAt == "" {
 				continue
 			}
 			e = indexEntry{URL: d.URL, Title: d.Title, Author: d.Author, SavedAt: d.SavedAt, Open: d.Open,
@@ -203,7 +210,7 @@ func writeIndex(root string, st *store) (string, error) {
 			}
 		}
 		entries[rel] = e
-		page := path.Dir(rel)
+		page := pageKey(e.URL)
 		if saves[page] == nil {
 			order = append(order, page)
 		}
