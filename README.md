@@ -6,7 +6,8 @@ original is changed or deleted. Built on
 
 ## Start
 
-Take the file for your system and run it:
+Download the file for your system from the
+[releases page](https://github.com/mortally4634/gallery-dla/releases) and run it:
 
 | System | File |
 | --- | --- |
@@ -102,7 +103,7 @@ still show your name or private content.
 Needs Go 1.26+ and Python 3.9+.
 
 ```
-python3 .src/build.py          # all systems
+python3 .src/build.py          # all systems, into releases/VERSION
 python3 .src/build.py local    # this system
 cd .src/app && go test ./...
 ```

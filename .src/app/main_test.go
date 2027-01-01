@@ -362,6 +362,19 @@ func TestUnusedPython(t *testing.T) {
 	}
 }
 
+func TestProjectDir(t *testing.T) {
+	root := t.TempDir()
+	release := filepath.Join(root, "releases", "v1.0.0")
+	if projectDir(release) != release {
+		t.Error("used the parent of an unrelated folder")
+	}
+	os.MkdirAll(filepath.Join(root, ".src"), 0o755)
+	os.WriteFile(filepath.Join(root, ".src", "build.py"), nil, 0o644)
+	if projectDir(release) != root || projectDir(root) != root {
+		t.Error("project folder not found")
+	}
+}
+
 func testApp(t *testing.T) *app {
 	t.Helper()
 	src, _ := filepath.Abs("..")

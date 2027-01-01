@@ -3,3 +3,5 @@
 /archive/
 /.src/app/dist/engine.tar.gz
 __pycache__/
+/releases/
+/gallery-dla*

@@ -136,7 +136,7 @@ func homeDir() string {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		dir := filepath.Dir(exe)
+		dir := projectDir(filepath.Dir(exe))
 		if f, err := os.CreateTemp(dir, ".gdla-*"); err == nil {
 			f.Close()
 			os.Remove(f.Name())
@@ -145,6 +145,16 @@ func homeDir() string {
 	}
 	wd, _ := os.Getwd()
 	return wd
+}
+
+// projectDir returns the project folder for a build in releases/VERSION, so
+// logins never end up among the files meant for uploading.
+func projectDir(dir string) string {
+	root := filepath.Dir(filepath.Dir(dir))
+	if filepath.Base(filepath.Dir(dir)) == "releases" && fileSize(filepath.Join(root, ".src", "build.py")) >= 0 {
+		return root
+	}
+	return dir
 }
 
 // plain runs gallery-dl by itself.

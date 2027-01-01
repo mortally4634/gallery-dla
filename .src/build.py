@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the gallery-dla executables
 
-build.py          build for every system, into the folder above .src
+build.py          build for every system, into releases/VERSION
 build.py local    build only for this system
 build.py lock     look up current versions of the first-run downloads and
                   write their addresses and checksums to requirements.json
@@ -173,12 +173,21 @@ def write_flags():
         fp.write(out)
 
 
+def release_dir():
+    with open(os.path.join(SRC, "app", "save.go")) as fp:
+        version = re.search(r'const version = "([^"]+)"', fp.read())[1]
+    path = os.path.join(ROOT, "releases", "v" + version)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
 def build(targets):
+    folder = release_dir()
     write_flags()
     print("engine", bundle_engine())
     running = []
     for target in targets:
-        out = os.path.join(ROOT, TARGETS[target][0])
+        out = os.path.join(folder, TARGETS[target][0])
         goos, _, goarch = target.partition("/")
         running.append((out, subprocess.Popen(
             ["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", out, "."],
@@ -191,6 +200,7 @@ def build(targets):
     for out, _ in running:
         print(f"{os.path.basename(out):<32} "
               f"{os.path.getsize(out) / 1e6:.1f} MB")
+    print("in", folder)
 
 
 if __name__ == "__main__":
